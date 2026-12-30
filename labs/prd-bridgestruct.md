@@ -44,12 +44,12 @@ second, because a router is a loop, and a loop belongs in a program.
 - **Not an agent.** bridgestruct starts conversations on other people's agents
   and relays their words. It does not plan, prompt or decide.
 - **Not a scheduler.** `route` polls while it runs. Durable scheduling is
-  queuing (§8a), and queuing is not built.
+  queuing (§9a), and queuing is not built.
 
 ## 4. What exists today
 
-Shipped on `staging` (`0.2.0`, plus the idle work below, which is in the tree
-ahead of the next cut), tested against a mocked `fetch`:
+Shipped on `staging` and promoted to `main` as `0.9.0`, tested against a mocked
+`fetch`:
 
 | Piece | Where | State |
 |---|---|---|
@@ -62,6 +62,7 @@ ahead of the next cut), tested against a mocked `fetch`:
 | Per-service timing block, with the shipped globals as the fallback | `src/settings.ts` | Shipped |
 | `idle` and `resumable` on the state, from the service's own two fields | `src/adapters/openhands.ts` | Shipped |
 | Resume wait: bounded, terminal-aware, clock-injected | `src/services/resume.ts` | Shipped |
+| Delivery capability (`midstream`/`queued`/`none`) and the caller's busy policy | `src/types.ts`, `src/services/delivery.ts` | Shipped |
 | Heartbeat on a quiet subscription, reported through `onState` | `src/services/subscribe.ts` | Shipped |
 | Outbox: what `send` delivered | `src/services/outbox.ts` | Shipped |
 | Router: forward between two bridges, three-part loop guard | `src/services/router.ts` | Shipped |
@@ -220,7 +221,79 @@ between that and a stopped sandbox. The service's `execution_status` and
 `sandbox_status` are the only evidence, so `idle` comes from them and the quiet
 timer only decides when to ask.
 
-## 7. Two-way flow
+## 7. Delivery while busy: the capability and the policy
+
+Two services, two behaviours. OpenHands accepts a message while a turn is
+running and the agent sees it now. Freebuff holds the message until the turn
+ends. A caller that cannot tell those apart cannot know whether "sent" means
+"the agent knows" or "the queue knows", and that ambiguity is where a bridge
+starts to lie.
+
+So there are two facts, and they live in different places.
+
+**The service declares what it can do.** `Bridge.delivery` is `midstream`,
+`queued` or `none`. OpenHands is `midstream`. Freebuff's documented behaviour is
+`queued`, but no contract is verified, so its slot declares `none` until one is:
+a slot that claims `queued` without a contract is a guess wearing a type.
+
+**The caller chooses the policy.** `send(id, text, { whenBusy })`:
+
+| `whenBusy` | On a busy agent | On an idle agent |
+|---|---|---|
+| `queue` (the default) | post, `delivery: 'queued'` | post, `delivery: 'delivered'` |
+| `inject` | post, `delivery: 'injected'` | post, `delivery: 'delivered'` |
+| `error` | do not post, `ok: false`, `delivery: 'refused'` | post, `delivery: 'delivered'` |
+
+An idle agent is delivered to under every policy: there is no turn to inject
+into and none to wait for, so the policy has nothing to decide.
+
+`inject` on a service that cannot is refused before the request is made, with a
+`CapabilityError` that names the service and the alternative:
+
+```text
+freebuff cannot inject into a running turn: it queues mid-turn messages until
+the turn ends. Use whenBusy: 'queue' (the default), which waits for the turn to
+end.
+```
+
+Never a silent queue. A silent queue is indistinguishable from a delivered
+message to the caller that asked for injection, which is the failure this
+section exists to prevent.
+
+`refused` is a result, not an exception, when the caller chose `error`: that is
+a runtime condition the caller said it wanted to handle, and the result carries
+`reason`. A capability mismatch is an exception, because no retry fixes it. The
+two refusals are different in kind, so they are different in shape.
+
+### The router's rule
+
+The router is a caller, and it decides by intent rather than by service:
+
+- **`intent: 'task'` (the default) uses `queue`.** Anything that starts or
+  continues work must not land in the middle of the turn it is about, and must
+  not be lost. Queued, it arrives at the end of the turn, in order.
+- **`intent: 'amendment'` uses `inject`, while the text is short.** A correction
+  to work already running is only useful now; queued, it arrives after the
+  mistake is finished. The bound is `maxAmendmentChars`, 280 by default: past
+  that the text is a new instruction, so it is queued rather than injected into
+  a turn it may not belong to.
+
+An amendment route into a service that cannot inject fails loudly, per the rule
+above. That route is misconfigured, and a router that silently degraded it would
+turn a configuration mistake into a behaviour nobody chose.
+
+### What it cost
+
+- `delivery` is required on every `SendResult`, so each adapter must classify
+  what it did. A bridge that cannot say whether the message landed, queued or
+  was refused cannot honestly claim `ok`.
+- The policy helpers live in `src/services/delivery.ts`, not in each adapter, so
+  the words and the refusal read the same everywhere and a new adapter inherits
+  the rule instead of re-deciding it.
+- `send` still reads the state before it posts, so "busy" is the service's own
+  answer rather than a local guess about the last message we saw.
+
+## 8. Two-way flow
 
 - **One message shape.** `service`, `conversationId`, `id`, `role`, `text`,
   `kind` (`message`/`action`/`final`), `timestamp`, `raw`.
@@ -236,7 +309,7 @@ timer only decides when to ask.
 - **Capability gate.** A key leaves the process in exactly one place, and only
   for a capability the bridge declared. An empty slot's key is never read.
 
-## 8. Future wins, each with its trigger
+## 9. Future wins, each with its trigger
 
 Not promises. Each is worth building when its trigger fires, and not before.
 
@@ -319,7 +392,7 @@ reachability, one read and one cursor advance, and prints which of the five
 failed. **Trigger:** the first support question about a router that forwards
 nothing.
 
-## 9. The repo is a site too
+## 10. The repo is a site too
 
 coreforge owns the shell, the site at `bridgestruct.creadev.org`, the docs at
 `docs.creadev.org/bridgestruct`, and the publish and release lanes. The identity
@@ -330,7 +403,7 @@ build) beside the shell's own battery.
 Nothing is published or deployed by an agent. The lanes exist so the owner can
 turn them on.
 
-## 10. Decisions
+## 11. Decisions
 
 1. **A slot declares nothing rather than throwing at import.** An empty adapter
    reports `implemented: false`, every capability `false`, `inbound: 'none'`,
@@ -353,7 +426,7 @@ turn them on.
 7. **No endpoint is invented.** A service without a verified contract is a slot,
    however obvious its API looks.
 
-## 11. Still open
+## 12. Still open
 
 1. **What `final` means across services.** OpenHands has a `finish` tool
    observation. A service with no terminal event has no final answer, and
@@ -361,7 +434,7 @@ turn them on.
    synthesise one from the last agent message is undecided.
 2. **Whether a drop is a bridge.** `put`/`fetch` has no conversations, so it
    does not fit the six verbs. Either the router learns a second destination
-   type, or a drop is a one-message pseudo-conversation. §8b assumes the former.
+   type, or a drop is a one-message pseudo-conversation. §9b assumes the former.
 3. **Ordering across routes.** A conversation bridged into two destinations can
    deliver in two different orders. Per-route order is cheap; cross-route order
    needs a clock the services do not share.

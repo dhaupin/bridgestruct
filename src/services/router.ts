@@ -5,6 +5,13 @@
  * direction through the one `Bridge` interface — including a slot that is not
  * implemented yet, which simply refuses the `send` it did not declare.
  *
+ * The busy policy is the router's own rule, not the adapter's: a route that
+ * carries a task (anything that starts or continues work) uses `queue`, because
+ * a task must not be lost and must not land in the middle of the turn it is
+ * about. Only a route that carries an amendment to work already running uses
+ * `inject`, and only while the text is short enough to be one; a long text is a
+ * new instruction, so it is queued.
+ *
  * The loop guard has three parts:
  *
  * - **Roles.** Only agent output is forwarded by default. A forwarded message
@@ -19,6 +26,7 @@ import type {
   Bridge,
   BridgeCapability,
   BridgeMessage,
+  BusyPolicy,
   MessageKind,
   MessageStore,
   Outbox,
@@ -33,6 +41,15 @@ export interface RouteEndpoint {
   readonly conversationId: string;
 }
 
+/**
+ * What a route carries, which is what decides the busy policy.
+ *
+ * - `task`: something that starts or continues work. Forwarded with `queue`.
+ * - `amendment`: a small correction to work already running. Forwarded with
+ *   `inject` while the text is at most `maxAmendmentChars`, queued above it.
+ */
+export type RouteIntent = 'task' | 'amendment';
+
 export interface Route {
   readonly name?: string;
   readonly from: RouteEndpoint;
@@ -41,6 +58,8 @@ export interface Route {
   readonly roles?: readonly string[];
   /** Kinds to forward. Default `['message', 'final']`. */
   readonly kinds?: readonly MessageKind[];
+  /** What this route carries. Default `task`. */
+  readonly intent?: RouteIntent;
 }
 
 export interface RouterOptions {
@@ -51,6 +70,12 @@ export interface RouterOptions {
   readonly onError?: (error: Error) => void;
   /** Messages read per pass. Default 100. */
   readonly limit?: number;
+  /**
+   * The longest text still treated as an amendment on an `amendment` route.
+   * Default 280 characters: past that it is a new instruction, so it is queued
+   * rather than injected into a turn it may not belong to.
+   */
+  readonly maxAmendmentChars?: number;
 }
 
 export interface Router {
@@ -66,6 +91,21 @@ export interface Router {
 
 const DEFAULT_ROLES: readonly string[] = ['assistant', 'agent'];
 const DEFAULT_KINDS: readonly MessageKind[] = ['message', 'final'];
+const DEFAULT_MAX_AMENDMENT_CHARS = 280;
+
+/**
+ * The router's rule, in one function so a test can hold it: a task queues, a
+ * short amendment injects, and a long one on an amendment route falls back to
+ * queue rather than pretending to be small.
+ */
+export function busyPolicyFor(
+  intent: RouteIntent = 'task',
+  text: string,
+  maxAmendmentChars = DEFAULT_MAX_AMENDMENT_CHARS,
+): BusyPolicy {
+  if (intent !== 'amendment') return 'queue';
+  return text.length <= maxAmendmentChars ? 'inject' : 'queue';
+}
 
 function normalise(text: string): string {
   return text.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -86,6 +126,7 @@ function requireCapability(bridge: Bridge, capability: BridgeCapability): void {
 export function createRouter(options: RouterOptions): Router {
   const store = options.store ?? createMemoryCursorStore();
   const limit = options.limit ?? 100;
+  const maxAmendmentChars = options.maxAmendmentChars ?? DEFAULT_MAX_AMENDMENT_CHARS;
   const seen = new Set<string>();
   const sentTexts = new Set<string>();
   const textLimit = 1000;
@@ -136,7 +177,8 @@ export function createRouter(options: RouterOptions): Router {
         continue;
       }
 
-      const result = await to.send(route.to.conversationId, message.text);
+      const whenBusy = busyPolicyFor(route.intent, message.text, maxAmendmentChars);
+      const result = await to.send(route.to.conversationId, message.text, { whenBusy });
       seen.add(sourceKey);
       rememberText(message.text);
       sent.push(result.message);

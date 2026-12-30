@@ -70,11 +70,11 @@ test('services lists every adapter, its inbound path and which are not implement
   assert.equal(out.length, 4);
   assert.equal(
     out[0],
-    'openhands | implemented | configured: no | capabilities: list, read, send, start, status | inbound: poll',
+    'openhands | implemented | configured: no | capabilities: list, read, send, start, status | inbound: poll | delivery: midstream',
   );
   assert.equal(
     out[1],
-    'freebuff | not implemented yet | configured: no | capabilities: none | inbound: none',
+    'freebuff | not implemented yet | configured: no | capabilities: none | inbound: none | delivery: none',
   );
   assert.match(out[2] ?? '', /^vant \| not implemented yet/);
   assert.match(out[3] ?? '', /^kilo-cloud \| not implemented yet/);
@@ -133,7 +133,7 @@ test('openhands send posts the message and openhands start posts the repo', asyn
 
   const sent = await run(['openhands', 'send', CONV_ID, 'keep', 'going'], { fetch });
   assert.equal(sent.code, 0);
-  assert.deepEqual(sent.out, [`sent to ${CONV_ID}`]);
+  assert.deepEqual(sent.out, [`sent to ${CONV_ID} (delivered)`]);
   assert.equal(calls[0]?.method, 'GET');
   assert.equal(calls[1]?.method, 'POST');
   assert.ok(calls[1]?.url.endsWith(`/api/v1/app-conversations/${CONV_ID}/send-message`));
@@ -180,7 +180,7 @@ test('openhands send reports the resume it waited for', async () => {
   });
 
   assert.equal(code, 0);
-  assert.deepEqual(out, [`sent to ${CONV_ID} (agent was idle, resumed after 10s)`]);
+  assert.deepEqual(out, [`sent to ${CONV_ID} (delivered, agent was idle, resumed after 10s)`]);
 });
 
 test('openhands status prints the state', async () => {

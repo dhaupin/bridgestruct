@@ -8,6 +8,12 @@
  */
 import { systemClock } from '../clock.ts';
 import { createHttpClient } from '../connectors/http.ts';
+import {
+  assertInjectable,
+  DEFAULT_BUSY_POLICY,
+  outcomeFor,
+  refusalReason,
+} from '../services/delivery.ts';
 import { createOpenHandsConnector } from '../connectors/openhands.ts';
 import type { OpenHandsConnector } from '../connectors/openhands.ts';
 import { asString, clampInt, contentText, isRecord } from '../json.ts';
@@ -25,8 +31,10 @@ import type {
   ConversationRead,
   ConversationState,
   ConversationSummary,
+  DeliveryMode,
   ListOptions,
   ReadOptions,
+  SendOptions,
   SendResult,
   StartInput,
   StartedConversation,
@@ -35,6 +43,8 @@ import type {
 } from '../types.ts';
 
 export const OPENHANDS_NAME = 'openhands';
+/** OpenHands accepts a message inside a running turn. */
+const DELIVERY: DeliveryMode = 'midstream';
 const DEFAULT_BASE = 'https://app.all-hands.dev';
 const MAX_EVENT_LIMIT = 100;
 const MAX_PAGES = 20;
@@ -438,17 +448,26 @@ export function createOpenHandsBridge(
   }
 
   /**
+   * OpenHands takes a message mid-turn, so `whenBusy: 'inject'` is honoured
+   * rather than refused, and `queue` (the default) still means "wait for the
+   * turn", because that is what the caller asked for.
+   *
    * A stopped agent with a live sandbox comes back when it gets a message, so
    * the send succeeds and then waits: `resumed` says whether it came back
    * inside the timeout. A timeout is not a failure, because the service
    * accepted the message; only the POST can fail.
    */
-  async function send(id: string, message: string): Promise<SendResult> {
+  async function send(id: string, message: string, options?: SendOptions): Promise<SendResult> {
     if (!id || id.trim() === '') throw new UsageError('conversation id is required');
     if (!message || message.trim() === '') throw new UsageError('message text is required');
+    const policy = options?.whenBusy ?? DEFAULT_BUSY_POLICY;
+    // Refuse before the network call, so an `inject` this service cannot make
+    // never costs a request and never looks like a queued message.
+    if (policy === 'inject') assertInjectable(OPENHANDS_NAME, DELIVERY);
+
     const key = keyFor('send');
     const before = toState(await connector.getConversation(key, id), id);
-    await connector.sendMessage(key, id, message);
+    const busy = before.running === true;
     const now = clock.now();
     const stored: BridgeMessage = {
       service: OPENHANDS_NAME,
@@ -460,17 +479,37 @@ export function createOpenHandsBridge(
       timestamp: new Date(now).toISOString(),
       raw: { content: [{ type: 'text', text: message }] },
     };
-    outbox?.append(stored);
 
-    if (before.idle !== true) return { id, ok: true, message: stored };
+    if (busy && policy === 'error') {
+      return {
+        id,
+        ok: false,
+        delivery: 'refused',
+        message: stored,
+        reason: refusalReason(OPENHANDS_NAME, DELIVERY),
+      };
+    }
+
+    await connector.sendMessage(key, id, message);
+    outbox?.append(stored);
+    const delivery = outcomeFor(policy, busy, DELIVERY);
+
+    if (busy || before.idle !== true) return { id, ok: true, delivery, message: stored };
     const outcome = await waitForResume({
       probe: async () => toState(await connector.getConversation(key, id), id),
       timeoutMs: endpoint.resumeTimeoutMs,
       pollMs: endpoint.resumePollMs,
       clock,
     });
-    if (!outcome.waited) return { id, ok: true, message: stored };
-    return { id, ok: true, message: stored, resumed: outcome.resumed, waitedMs: outcome.waitedMs };
+    if (!outcome.waited) return { id, ok: true, delivery, message: stored };
+    return {
+      id,
+      ok: true,
+      delivery,
+      message: stored,
+      resumed: outcome.resumed,
+      waitedMs: outcome.waitedMs,
+    };
   }
 
   async function start(input: StartInput): Promise<StartedConversation> {
@@ -545,6 +584,7 @@ export function createOpenHandsBridge(
     implemented: true,
     capabilities: CAPABILITIES,
     inbound: 'poll',
+    delivery: DELIVERY,
     list,
     read,
     send,

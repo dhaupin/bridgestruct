@@ -65,13 +65,14 @@ await subscription.close();
 | `ConversationSummary` | `id`, `title?`, `status?`, `repository?`, `branch?`, `updatedAt?` |
 | `ConversationState` | `id`, `running` (`true`, `false` or `null`), `status` (raw), `sandbox?`, `idle?`, `resumable?`, `lastActivityAt?`, `title?`, `repository?`, `branch?` |
 | `ConversationRead` | `id`, `state`, `messages` (oldest first), `finalAnswer?`, `cursor?`, `hasMore?` |
-| `SendResult` | `id`, `ok`, `message` (the stored `BridgeMessage`), `resumed?`, `waitedMs?` |
+| `SendResult` | `id`, `ok`, `delivery` (`delivered`, `queued`, `injected` or `refused`), `message` (the stored `BridgeMessage`), `reason?`, `resumed?`, `waitedMs?` |
 | `StartedConversation` | `id`, `state?` |
 | `Subscription` | `closed`, `close()` |
 
 Every bridge exposes `name`, `implemented`, `capabilities` (`list`, `read`,
-`send`, `start`, `status`) and `inbound` (`poll`, `webhook` or `none`). Check
-`capabilities` before a call.
+`send`, `start`, `status`), `inbound` (`poll`, `webhook` or `none`) and
+`delivery` (`midstream`, `queued` or `none`). Check `capabilities` before a
+call, and `delivery` before asking for an injection.
 
 `raw` is the service's own payload. It is there for a field the normal shape does
 not carry, and it is the only field that differs between services.
@@ -276,6 +277,67 @@ the hosts it is meant to reach.
 A mutation is never retried by default. A 5xx on `send-message` may mean the
 message was stored, and a retry would send it twice.
 
+## Delivery while the agent is busy
+
+Two services, two behaviours: OpenHands accepts a message inside a running turn
+and the agent sees it now, while Freebuff holds the message until the turn ends.
+A caller that cannot tell those apart cannot know whether "sent" means "the
+agent knows" or "the queue knows".
+
+So the service declares what it can do, in `bridge.delivery`, and the caller
+chooses what should happen:
+
+| `whenBusy` | On a busy agent | On an idle agent |
+| --- | --- | --- |
+| `queue` (the default) | post, `delivery: 'queued'` | post, `delivery: 'delivered'` |
+| `inject` | post, `delivery: 'injected'` | post, `delivery: 'delivered'` |
+| `error` | do not post, `ok: false`, `delivery: 'refused'` | post, `delivery: 'delivered'` |
+
+```typescript
+await bridge.send(id, 'carry on');                              // queue
+await bridge.send(id, 'also update the docs', { whenBusy: 'inject' });
+await bridge.send(id, 'hold this', { whenBusy: 'error' });
+```
+
+| `delivery` | Meaning |
+| --- | --- |
+| `delivered` | Accepted, and the agent was not mid-turn |
+| `queued` | Accepted, and the service will handle it when the turn ends |
+| `injected` | Accepted into a turn that was already running |
+| `refused` | Nothing was sent; `ok` is `false` and `reason` says why |
+
+`inject` on a service that cannot inject is refused before the request is made,
+and the refusal names the service and the alternative:
+
+```text
+freebuff cannot inject into a running turn: it queues mid-turn messages until
+the turn ends. Use whenBusy: 'queue' (the default), which waits for the turn to
+end.
+```
+
+Never a silent queue. A silent queue is indistinguishable from a delivered
+message to the caller that asked for injection, which is the failure this
+contract exists to prevent.
+
+`refused` is a result rather than an exception when the caller chose `error`:
+that is a runtime condition the caller said it wanted to handle. A capability
+mismatch is an exception, because no retry fixes it.
+
+### The router's rule
+
+The router is a caller, and it decides by intent rather than by service:
+
+- **`intent: 'task'` (the default) queues.** Anything that starts or continues
+  work must not land in the middle of the turn it is about, and must not be
+  lost.
+- **`intent: 'amendment'` injects, while the text is short.** A correction to
+  work already running is only useful now. The bound is `maxAmendmentChars`,
+  280 by default: past that the text is a new instruction, so it is queued.
+
+An amendment route into a service that cannot inject fails loudly. That route is
+misconfigured, and a router that silently degraded it would turn a configuration
+mistake into a behaviour nobody chose.
+
 ## Idle agents, and the send that waits
 
 A cloud sandbox stops an agent that sits idle, and a resume takes one to two
@@ -324,11 +386,11 @@ to prove it.
 bridgestruct services
 bridgestruct openhands list [limit]
 bridgestruct openhands last <id> [count]
-bridgestruct openhands send <id> <message...>
+bridgestruct openhands send <id> <message...> [--when=queue|inject|error]
 bridgestruct openhands start <repo|-> <message...>
 bridgestruct openhands status <id>
 bridgestruct openhands follow <id> [--interval=ms] [--from=cursor] [--max=n]
-bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms]
+bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms] [--intent=task|amendment]
 bridgestruct --version
 ```
 
@@ -343,11 +405,13 @@ Ctrl-C or `--max`, and prints the state line when a heartbeat reports one.
 880023951d16497a9b91d1dc39643d7b | status: finished (finished) | sandbox: running | idle: yes, resumable: yes
 ```
 
-`send` says whether it waited:
+`send` says what happened, and whether it waited:
 
 ```text
-sent to 880023951d16497a9b91d1dc39643d7b (agent was idle, resumed after 10s)
-sent to 880023951d16497a9b91d1dc39643d7b (agent was idle, not resumed within 3m; the message is queued)
+sent to 880023951d16497a9b91d1dc39643d7b (delivered)
+sent to 880023951d16497a9b91d1dc39643d7b (injected into the running turn)
+sent to 880023951d16497a9b91d1dc39643d7b (queued for the end of the turn)
+sent to 880023951d16497a9b91d1dc39643d7b (delivered, agent was idle, resumed after 10s)
 ``` `route` forwards between two services; `--once` runs a single
 pass and exits, which is what a test or a cron job wants.
 

@@ -71,6 +71,11 @@ Adding a service: one adapter file plus one line in `REGISTRY`
 - A send to an idle agent waits for the resume; a timeout is `ok: true,
   resumed: false`, because the service accepted the message. Only the POST can
   fail.
+- `Bridge.delivery` is the service's claim (`midstream`, `queued`, `none`) and
+  `whenBusy` is the caller's choice. A service that cannot inject refuses with a
+  `CapabilityError` naming itself; it never queues an `inject` silently. The
+  shared words live in `src/services/delivery.ts`, so an adapter does not
+  re-decide them.
 - Every wait reads an injected `Clock` (`ctx.clock`), and the poller reads
   injected `PollerTimers`. No test may depend on real time passing.
 - A POST is never retried. A 5xx on `send-message` may mean it was stored.

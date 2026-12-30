@@ -34,6 +34,8 @@ export function createUnimplementedBridge(
     implemented: false,
     capabilities: NONE,
     inbound: 'none',
+    // No contract is verified, so the slot claims no delivery behaviour.
+    delivery: 'none',
     list: async () => fail(),
     read: async () => fail(),
     send: async () => fail(),

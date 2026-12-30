@@ -12,11 +12,14 @@ import { redactError, redactString } from '../redact.ts';
 import { getBridge, isBridgeConfigured, listBridgeNames } from '../registry.ts';
 import { createFileCursorStore } from '../services/cursor-store.ts';
 import { createRouter } from '../services/router.ts';
+import type { RouteIntent } from '../services/router.ts';
 import { BridgeError, UsageError } from '../types.ts';
 import type {
   AdapterContext,
   Bridge,
+  BusyPolicy,
   Clock,
+  DeliveryOutcome,
   ConversationState,
   MessageStore,
   SendResult,
@@ -44,11 +47,11 @@ const USAGE = [
   '  bridgestruct services',
   '  bridgestruct <service> list [limit]',
   '  bridgestruct <service> last <id> [count]',
-  '  bridgestruct <service> send <id> <message...>',
+  '  bridgestruct <service> send <id> <message...> [--when=queue|inject|error]',
   '  bridgestruct <service> start <repo|-> <message...>',
   '  bridgestruct <service> status <id>',
   '  bridgestruct <service> follow <id> [--interval=ms] [--from=cursor] [--max=n]',
-  '  bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms]',
+  '  bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms] [--intent=task|amendment]',
   '  bridgestruct --version',
   '',
   'Services: openhands, freebuff, vant, kilo-cloud',
@@ -123,12 +126,37 @@ function seconds(ms: number): string {
   return `${Number.isInteger(value) ? value : value.toFixed(1)}s`;
 }
 
+const OUTCOME_WORDS: Record<Exclude<DeliveryOutcome, 'refused'>, string> = {
+  delivered: 'delivered',
+  queued: 'queued for the end of the turn',
+  injected: 'injected into the running turn',
+};
+
 function sendLine(id: string, result: SendResult): string {
-  if (result.waitedMs === undefined) return `sent to ${id}`;
-  if (result.resumed === true) {
-    return `sent to ${id} (agent was idle, resumed after ${seconds(result.waitedMs)})`;
+  if (result.delivery === 'refused') {
+    return `refused by ${result.message.service} for ${id}: ${result.reason ?? 'no reason given'}`;
   }
-  return `sent to ${id} (agent was idle, not resumed within ${seconds(result.waitedMs)}; the message is queued)`;
+  const parts = [OUTCOME_WORDS[result.delivery]];
+  if (result.waitedMs !== undefined) {
+    parts.push('agent was idle');
+    parts.push(
+      result.resumed === true
+        ? `resumed after ${seconds(result.waitedMs)}`
+        : `not resumed within ${seconds(result.waitedMs)}, so it is queued on their side`,
+    );
+  }
+  return `sent to ${id} (${parts.join(', ')})`;
+}
+
+const BUSY_POLICIES: readonly BusyPolicy[] = ['inject', 'queue', 'error'];
+
+function busyPolicy(flags: ReadonlyMap<string, string>): BusyPolicy {
+  const value = flags.get('when');
+  if (value === undefined) return 'queue';
+  if (!BUSY_POLICIES.includes(value as BusyPolicy)) {
+    throw new UsageError(`--when must be one of ${BUSY_POLICIES.join(', ')} (got ${value})`);
+  }
+  return value as BusyPolicy;
 }
 
 function capabilitiesLine(bridge: Bridge): string {
@@ -209,7 +237,7 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
         const configured = isBridgeConfigured(name, ctx) ? 'yes' : 'no';
         const status = bridge.implemented ? 'implemented' : 'not implemented yet';
         out(
-          `${name} | ${status} | configured: ${configured} | capabilities: ${capabilitiesLine(bridge)} | inbound: ${bridge.inbound}`,
+          `${name} | ${status} | configured: ${configured} | capabilities: ${capabilitiesLine(bridge)} | inbound: ${bridge.inbound} | delivery: ${bridge.delivery}`,
         );
       }
       return 0;
@@ -226,9 +254,14 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
         [fromService]: getBridge(fromService, ctx),
         [toService]: getBridge(toService, ctx),
       };
+      const intentFlag = flags.get('intent');
+      if (intentFlag !== undefined && intentFlag !== 'task' && intentFlag !== 'amendment') {
+        throw new UsageError(`--intent must be task or amendment (got ${intentFlag})`);
+      }
       const route = {
         from: { service: fromService, conversationId: fromId },
         to: { service: toService, conversationId: toId },
+        intent: (intentFlag ?? 'task') as RouteIntent,
       };
       const intervalMs = flagInt(flags, 'interval', 5000, 50, 600_000);
       const router = createRouter({ bridges, store, outbox: ctx.outbox, intervalMs });
@@ -335,13 +368,16 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
     }
 
     if (command === 'send') {
-      const [id, ...words] = args;
+      const { positional, flags } = parseArgs(args);
+      const [id, ...words] = positional;
       if (!id) throw new UsageError('send needs a conversation id');
       const message = words.join(' ');
       if (message.trim() === '') throw new UsageError('send needs a message');
-      const result = await bridge.send(id, message);
+      const result = await bridge.send(id, message, { whenBusy: busyPolicy(flags) });
       out(sendLine(result.id, result));
-      return 0;
+      // A refusal is not a crash: nothing was sent, and the caller can retry
+      // when the turn ends.
+      return result.delivery === 'refused' ? 1 : 0;
     }
 
     if (command === 'start') {

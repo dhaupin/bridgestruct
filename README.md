@@ -98,6 +98,29 @@ await subscription.close();
 
 With no cursor and no stored one, the first poll records the newest message as the baseline and delivers nothing, so history is not replayed. `createFileCursorStore(path)` keeps the cursor across runs; the CLI uses one under the config directory.
 
+### Delivery while the agent is busy
+
+Services differ in whether a message can land mid-turn. OpenHands accepts one and the agent sees it now; Freebuff holds it until the turn ends. So each bridge declares `delivery` (`midstream`, `queued`, or `none` for a slot with no verified contract), and the caller picks the policy:
+
+```typescript
+await openhands.send(id, 'carry on');                              // queue: the default
+await openhands.send(id, 'also update the docs', { whenBusy: 'inject' });
+await openhands.send(id, 'hold this', { whenBusy: 'error' });      // refuse rather than wait
+```
+
+The result says what happened, so a caller never has to read logs:
+
+| `delivery` | Meaning |
+| --- | --- |
+| `delivered` | Accepted, and the agent was not mid-turn |
+| `queued` | Accepted, and the service will handle it when the turn ends |
+| `injected` | Accepted into a turn that was already running |
+| `refused` | Nothing was sent; `ok` is `false` and `reason` says why |
+
+`inject` on a service that cannot inject is refused before the request, and the message names the service and the alternative. It is never a silent queue, because a silent queue looks exactly like a delivered message to a caller that asked for injection. `whenBusy: 'error'` returns `ok: false` with a `reason` instead of throwing, since that is a runtime condition the caller said it wanted to handle.
+
+A router decides by intent: `intent: 'task'` (the default) queues, and `intent: 'amendment'` injects while the text is at most `maxAmendmentChars` (280), queueing anything longer because a long text is a new instruction.
+
 ### Idle agents, and the send that waits
 
 A cloud sandbox stops an idle agent, and a resume takes one to two minutes. A `send` that returned at once would look like a dropped message in that window, so `status` names the state and `send` waits:
@@ -108,7 +131,7 @@ const state = await openhands.status(id);
 //   idle: true, resumable: true, lastActivityAt: '2026-12-30T20:04:11Z' }
 
 const result = await openhands.send(id, 'carry on');
-// { ok: true, resumed: true, waitedMs: 15000, message: { ... } }
+// { ok: true, delivery: 'delivered', resumed: true, waitedMs: 15000, message: { ... } }
 ```
 
 - `idle` is `true` when the agent is stopped and the sandbox is still alive: a send will wake it. It is `false` when the agent is running or the sandbox is gone, and absent when the service did not say.
