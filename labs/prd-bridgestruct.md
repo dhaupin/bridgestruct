@@ -48,8 +48,8 @@ second, because a router is a loop, and a loop belongs in a program.
 
 ## 4. What exists today
 
-Shipped on `staging` and promoted to `main` (`0.2.0`), tested against a mocked
-`fetch`:
+Shipped on `staging` (`0.2.0`, plus the idle work below, which is in the tree
+ahead of the next cut), tested against a mocked `fetch`:
 
 | Piece | Where | State |
 |---|---|---|
@@ -59,6 +59,10 @@ Shipped on `staging` and promoted to `main` (`0.2.0`), tested against a mocked
 | Redaction: key values, headers, query params, JSON secret fields, token shapes | `src/redact.ts` | Shipped |
 | Normal message shape, cursor reads, `hasMore` | `src/adapters/openhands.ts` | Shipped |
 | `subscribe`: polling, persisted cursor, backoff, clean `close()` | `src/services/subscribe.ts` | Shipped |
+| Per-service timing block, with the shipped globals as the fallback | `src/settings.ts` | Shipped |
+| `idle` and `resumable` on the state, from the service's own two fields | `src/adapters/openhands.ts` | Shipped |
+| Resume wait: bounded, terminal-aware, clock-injected | `src/services/resume.ts` | Shipped |
+| Heartbeat on a quiet subscription, reported through `onState` | `src/services/subscribe.ts` | Shipped |
 | Outbox: what `send` delivered | `src/services/outbox.ts` | Shipped |
 | Router: forward between two bridges, three-part loop guard | `src/services/router.ts` | Shipped |
 | Capability gate: a key is released only for a declared capability | `src/gate.ts` | Seam shipped |
@@ -106,7 +110,7 @@ The CLI, `configuredBridges()` and the router pick the service up with no other
 change. That is the whole extension story, and it is the reason the layer law is
 worth its cost.
 
-## 6. Per-endpoint config, poll, heartbeat and idle (design, not built)
+## 6. Per-endpoint config, poll, heartbeat and idle (built)
 
 The same three numbers do not fit every service. A poll loop that suits a
 service with a live event stream is noise against a service that charges per
@@ -116,17 +120,32 @@ So the numbers move to the endpoint, and the global stays the default:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `BRIDGESTRUCT_POLL_INTERVAL_MS` | `5000` | Global poll interval, as shipped |
-| `BRIDGESTRUCT_POLL_MAX_INTERVAL_MS` | `60000` | Global backoff ceiling, as shipped |
-| `BRIDGESTRUCT_<SERVICE>_POLL_MS` | inherits the global | Poll interval for one endpoint |
-| `BRIDGESTRUCT_<SERVICE>_POLL_MAX_MS` | inherits the global | Backoff ceiling for one endpoint |
-| `BRIDGESTRUCT_<SERVICE>_HEARTBEAT_MS` | `300000`, `0` turns it off | How often an idle subscription makes a cheap `status` read, not an event read |
-| `BRIDGESTRUCT_<SERVICE>_IDLE_AFTER_MS` | `600000` | No message and no status change for this long means idle |
-| `BRIDGESTRUCT_<SERVICE>_RESUME_TIMEOUT_MS` | `180000` | How long `send` waits for an idle agent to come back |
+| `BRIDGESTRUCT_POLL_INTERVAL_MS` | `5000` | Global poll interval, as shipped; the endpoint name wins |
+| `BRIDGESTRUCT_POLL_MAX_INTERVAL_MS` | `60000` | Global backoff ceiling, as shipped; the endpoint name wins |
+| `BRIDGESTRUCT_<SERVICE>_POLL_MS` | `5000`, inherits the global | Poll interval for one endpoint |
+| `BRIDGESTRUCT_<SERVICE>_POLL_MAX_MS` | `60000`, inherits the global | Backoff ceiling for one endpoint |
+| `BRIDGESTRUCT_<SERVICE>_HEARTBEAT_MS` | `300000`, `0` turns it off | How often a quiet subscription makes a cheap `status` read, not an event read |
+| `BRIDGESTRUCT_<SERVICE>_IDLE_AFTER_MS` | `600000` | How long the conversation must be quiet before the first heartbeat |
+| `BRIDGESTRUCT_<SERVICE>_RESUME_TIMEOUT_MS` | `180000`, `0` turns the wait off | How long `send` waits for an idle agent to come back |
 | `BRIDGESTRUCT_<SERVICE>_RESUME_POLL_MS` | `5000` | Status probe while waiting |
 
 `<SERVICE>` is the service name upper-cased with dashes as underscores, the same
 rule as the key: `BRIDGESTRUCT_OPENHANDS_POLL_MS`.
+
+Every default is the value the code already used, so an install that sets nothing
+behaves exactly as it did. A value that is not a number, or falls outside the
+documented range, is a config error whose message names the variable and the
+range: `BRIDGESTRUCT_OPENHANDS_RESUME_TIMEOUT_MS must be between 0 and 3600000
+(got 99999999999)`. Silent clamping was the alternative and it was rejected:
+a typo that quietly becomes a default is a bug that survives a deploy.
+
+**`IDLE_AFTER_MS` is a gate on the heartbeat, not a second opinion about
+idleness.** The code measures `idle` from the service's own state, because a
+local quiet timer would call an agent idle while it is thinking. What the quiet
+timer is good for is deciding when a probe is worth spending: before
+`IDLE_AFTER_MS` the poll loop is already reading events, so a heartbeat there
+buys nothing. After it, the heartbeat reads the state every `HEARTBEAT_MS`, and
+any message resets the clock.
 
 **Why a heartbeat is separate from a poll.** A poll reads events and costs a
 payload; a heartbeat reads one status field. While a conversation is quiet, the
@@ -177,8 +196,29 @@ The design:
 4. A heartbeat also refreshes `lastActivityAt`, so `idle` is a measurement, not
    a guess from the last message we happened to read.
 
-Not built. This section is the contract the next round implements, and the
-settings above are its names.
+### What shipped, and what it cost
+
+- `send` reads the state before it posts. That is one extra GET per send, which
+  is the price of knowing whether to wait; `RESUME_TIMEOUT_MS=0` skips the wait
+  but keeps the read, and a caller that wants to skip both can read `status`
+  itself and use `send` directly. The read is done with the `send` capability's
+  key, so a bridge that declares `send` but not `status` still works.
+- The wait stops early on a terminal state: a conversation that finished or
+  failed is not coming back, and waiting out three minutes would only delay the
+  answer.
+- A probe that fails is not a failed send. The message is already accepted, so
+  the wait remembers the error and keeps asking until the deadline.
+- The wait is driven by an injected `Clock` (`now` and `sleep`), which is what
+  makes "resumes in 15 seconds" and "times out at 180" testable without a real
+  minute passing. The poller takes an injected `PollerTimers` for the same
+  reason, and the tests assert that nothing is pending after `close()`.
+
+One thing the PRD got wrong, and the code corrected: the first draft had
+`idle` derived from the quiet timer. It cannot be. A running agent that thinks
+for eleven minutes is not idle, and no local clock can tell the difference
+between that and a stopped sandbox. The service's `execution_status` and
+`sandbox_status` are the only evidence, so `idle` comes from them and the quiet
+timer only decides when to ask.
 
 ## 7. Two-way flow
 

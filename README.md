@@ -98,6 +98,26 @@ await subscription.close();
 
 With no cursor and no stored one, the first poll records the newest message as the baseline and delivers nothing, so history is not replayed. `createFileCursorStore(path)` keeps the cursor across runs; the CLI uses one under the config directory.
 
+### Idle agents, and the send that waits
+
+A cloud sandbox stops an idle agent, and a resume takes one to two minutes. A `send` that returned at once would look like a dropped message in that window, so `status` names the state and `send` waits:
+
+```typescript
+const state = await openhands.status(id);
+// { running: false, status: 'finished', sandbox: 'running',
+//   idle: true, resumable: true, lastActivityAt: '2026-12-30T20:04:11Z' }
+
+const result = await openhands.send(id, 'carry on');
+// { ok: true, resumed: true, waitedMs: 15000, message: { ... } }
+```
+
+- `idle` is `true` when the agent is stopped and the sandbox is still alive: a send will wake it. It is `false` when the agent is running or the sandbox is gone, and absent when the service did not say.
+- `resumable` is `true` when the service will accept a send now and resume.
+- `send` reads the state first. Against an idle agent it posts, then probes `status` every `RESUME_POLL_MS` until the agent is running, the state goes terminal, or `RESUME_TIMEOUT_MS` passes.
+- A timeout is **not** a failure: the service accepted the message, so the result is `ok: true, resumed: false`, and the message is in the outbox either way. Only the POST can fail, and a refused POST is still an error.
+
+`subscribe` also watches a quiet conversation: once nothing has arrived for `IDLE_AFTER_MS`, it reads the state every `HEARTBEAT_MS` and hands it to `onState`, so an agent that stops between messages is visible without a message to prove it.
+
 ### Route between two services
 
 An outbox records what `send` delivered. A router forwards new messages from one bridge to another, in either direction, with a loop guard:
@@ -210,8 +230,25 @@ Keys are never committed, never printed and never put in an error message. CLI o
 | `BRIDGESTRUCT_HTTP_RETRY_DELAY_MS` | `500` | Base delay between retries |
 | `BRIDGESTRUCT_ALLOWED_HOSTS` | *(empty: any public host)* | Comma-separated host allowlist |
 | `BRIDGESTRUCT_ALLOW_PRIVATE_HOSTS` | `0` | Allow loopback and private addresses |
-| `BRIDGESTRUCT_POLL_INTERVAL_MS` | `5000` | `subscribe` interval |
-| `BRIDGESTRUCT_POLL_MAX_INTERVAL_MS` | `60000` | Backoff ceiling |
+| `BRIDGESTRUCT_POLL_INTERVAL_MS` | `5000` | Global `subscribe` interval (the endpoint name wins) |
+| `BRIDGESTRUCT_POLL_MAX_INTERVAL_MS` | `60000` | Global backoff ceiling (the endpoint name wins) |
+
+The timing block is per service, so one endpoint's poll does not set another's. `<SERVICE>` is the service name upper-cased with dashes as underscores: `BRIDGESTRUCT_OPENHANDS_POLL_MS`, `BRIDGESTRUCT_KILO_CLOUD_POLL_MS`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `BRIDGESTRUCT_<SERVICE>_POLL_MS` | `5000` | Event poll interval |
+| `BRIDGESTRUCT_<SERVICE>_POLL_MAX_MS` | `60000` | Backoff ceiling for a failed poll |
+| `BRIDGESTRUCT_<SERVICE>_HEARTBEAT_MS` | `300000`, `0` turns it off | State probe cadence once the conversation is quiet |
+| `BRIDGESTRUCT_<SERVICE>_IDLE_AFTER_MS` | `600000` | Quiet time before the first heartbeat |
+| `BRIDGESTRUCT_<SERVICE>_RESUME_TIMEOUT_MS` | `180000`, `0` turns the wait off | How long `send` waits for an idle agent |
+| `BRIDGESTRUCT_<SERVICE>_RESUME_POLL_MS` | `5000` | State probe cadence while waiting |
+
+Every default is what the code did before the block existed, so an install that sets nothing behaves as it did. A value that is not a number, or is outside the range, is a config error that names the variable:
+
+```text
+BRIDGESTRUCT_OPENHANDS_RESUME_TIMEOUT_MS must be between 0 and 3600000 (got 99999999999)
+```
 
 A mutation is never retried by default: a 5xx on `send-message` may mean the message was stored, and a retry would send it twice.
 
