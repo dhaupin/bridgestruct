@@ -17,10 +17,11 @@ test('every service is registered by name', () => {
   assert.deepEqual(listBridgeNames(), ['openhands', 'freebuff', 'vant', 'kilo-cloud']);
 });
 
-test('openhands is implemented and declares all capabilities', () => {
+test('openhands is implemented, declares every capability and polls for inbound', () => {
   const bridge = getBridge('openhands', { env: {}, homedir: tmpHome(), warn: quiet });
   assert.equal(bridge.name, 'openhands');
   assert.equal(bridge.implemented, true);
+  assert.equal(bridge.inbound, 'poll');
   assert.deepEqual(bridge.capabilities, {
     list: true,
     read: true,
@@ -30,11 +31,12 @@ test('openhands is implemented and declares all capabilities', () => {
   });
 });
 
-test('the empty slots declare no capabilities and throw UnsupportedError', async () => {
+test('the empty slots declare no capabilities, no inbound path and throw UnsupportedError', async () => {
   for (const name of ['freebuff', 'vant', 'kilo-cloud']) {
     const bridge = getBridge(name, { env: {}, homedir: tmpHome(), warn: quiet });
     assert.equal(bridge.name, name);
     assert.equal(bridge.implemented, false);
+    assert.equal(bridge.inbound, 'none');
     assert.deepEqual(bridge.capabilities, {
       list: false,
       read: false,
@@ -48,6 +50,7 @@ test('the empty slots declare no capabilities and throw UnsupportedError', async
       return true;
     });
     await assert.rejects(() => bridge.status('x'), UnsupportedError);
+    await assert.rejects(() => bridge.subscribe('x', () => {}), UnsupportedError);
   }
 });
 

@@ -37,3 +37,23 @@ export function json(data: unknown, status = 200): Response {
 export function text(body: string, status = 200): Response {
   return new Response(body, { status, headers: { 'content-type': 'text/plain' } });
 }
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/** Poll until `predicate` is true, or fail the test with a clear message. */
+export async function waitFor(
+  predicate: () => boolean,
+  label = 'condition',
+  timeoutMs = 3000,
+): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return;
+    await sleep(10);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}

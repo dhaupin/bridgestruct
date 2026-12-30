@@ -1,30 +1,25 @@
 /**
- * OpenHands Cloud adapter.
+ * OpenHands Cloud adapter: translation only.
  *
- * Verified against https://app.all-hands.dev/openapi.json on 2026-12-30:
- * - list:    GET /api/v1/app-conversations/search?limit=N
- * - get:     GET /api/v1/app-conversations?ids=<id>   (returns an array)
- * - events:  <conversation_url>/events/search?limit=N&sort_order=TIMESTAMP_DESC
- *            with header X-Session-API-Key (limit max 100)
- * - send:    POST /api/v1/app-conversations/{id}/send-message
- * - start:   POST /api/v1/app-conversations
- *
- * The plain /api/v1/app-conversations/{id} path returned HTML, so get always
- * uses the ids form.
+ * This file maps the service's payloads into the normal bridge shapes and
+ * composes a connector for the calls. It opens no socket, reads no file and
+ * owns no timer: the connector dials, the gate releases the key, and
+ * `services/subscribe.ts` runs the loop.
  */
-import { configFilePath, envVarFor, lookupKey } from '../keys.ts';
+import { createHttpClient } from '../connectors/http.ts';
+import { createOpenHandsConnector } from '../connectors/openhands.ts';
+import type { OpenHandsConnector } from '../connectors/openhands.ts';
+import { asString, clampInt, contentText, isRecord } from '../json.ts';
 import { redactString } from '../redact.ts';
-import {
-  BridgeError,
-  MissingKeyError,
-  NotFoundError,
-  UsageError,
-} from '../types.ts';
+import { createMemoryCursorStore } from '../services/cursor-store.ts';
+import { startPoller } from '../services/subscribe.ts';
+import { createSettings } from '../settings.ts';
+import { BridgeError, NotFoundError, UsageError } from '../types.ts';
 import type {
   AdapterContext,
   Bridge,
-  BridgeMessage,
   BridgeCapabilities,
+  BridgeMessage,
   ConversationRead,
   ConversationState,
   ConversationSummary,
@@ -33,12 +28,14 @@ import type {
   SendResult,
   StartInput,
   StartedConversation,
+  SubscribeOptions,
+  Subscription,
 } from '../types.ts';
 
 export const OPENHANDS_NAME = 'openhands';
 const DEFAULT_BASE = 'https://app.all-hands.dev';
 const MAX_EVENT_LIMIT = 100;
-const REQUEST_TIMEOUT_MS = 30_000;
+const MAX_PAGES = 20;
 
 const CAPABILITIES: BridgeCapabilities = {
   list: true,
@@ -80,36 +77,20 @@ export function runningFromStatus(status: string): boolean | null {
   return null;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+
+export function isTimestampCursor(value: string): boolean {
+  return ISO_TIMESTAMP.test(value);
 }
 
-function asString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
-}
-
-function clampInt(value: number | undefined, fallback: number, min: number, max: number): number {
-  if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(value)));
-}
-
-function extractItems(data: unknown): unknown[] {
-  if (Array.isArray(data)) return data;
-  if (isRecord(data)) {
-    if (Array.isArray(data.items)) return data.items;
-    if (Array.isArray(data.results)) return data.results;
+/** A stable id for an event the service did not give one. */
+function fallbackId(parts: readonly string[]): string {
+  let hash = 5381;
+  const joined = parts.join('\u0000');
+  for (let index = 0; index < joined.length; index += 1) {
+    hash = ((hash << 5) + hash + joined.charCodeAt(index)) >>> 0;
   }
-  return [];
-}
-
-/** Text of an OpenHands content block: a string, or an array of `{ text }`. */
-function contentText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
-    .filter((text) => text !== '')
-    .join('\n');
+  return `local-${hash.toString(16)}`;
 }
 
 function toSummary(item: unknown): ConversationSummary | undefined {
@@ -137,7 +118,7 @@ function toSummary(item: unknown): ConversationSummary | undefined {
   return summary;
 }
 
-function toState(record: Record<string, unknown>, fallbackId: string): ConversationState {
+function toState(record: Record<string, unknown>, fallback: string): ConversationState {
   const status = asString(record.execution_status) ?? asString(record.status) ?? 'unknown';
   const state: {
     id: string;
@@ -148,7 +129,7 @@ function toState(record: Record<string, unknown>, fallbackId: string): Conversat
     repository?: string;
     branch?: string;
   } = {
-    id: asString(record.id) ?? fallbackId,
+    id: asString(record.id) ?? fallback,
     running: runningFromStatus(status),
     status,
   };
@@ -163,287 +144,331 @@ function toState(record: Record<string, unknown>, fallbackId: string): Conversat
   return state;
 }
 
-interface MappedEvent {
-  readonly message: BridgeMessage;
-  readonly sortKey: string | undefined;
-}
-
-function mapEvent(event: unknown, secrets: readonly string[]): MappedEvent | undefined {
+/**
+ * One event in the normal shape. `MessageEvent` is a message, a `finish`
+ * observation is the final answer, and `ActionEvent` is an action.
+ */
+export function mapEvent(
+  event: unknown,
+  service: string,
+  conversationId: string,
+  secrets: readonly string[] = [],
+): BridgeMessage | undefined {
   if (!isRecord(event)) return undefined;
   const kind = asString(event.kind);
-  const timestamp = asString(event.timestamp);
+  const timestamp = asString(event.timestamp) ?? '';
+  const id = asString(event.id);
+
+  const build = (role: string, text: string, messageKind: BridgeMessage['kind']): BridgeMessage => ({
+    service,
+    conversationId,
+    id: id ?? fallbackId([service, conversationId, kind ?? '', timestamp, role, text]),
+    role,
+    text: redactString(text, secrets),
+    kind: messageKind,
+    timestamp,
+    raw: event,
+  });
 
   if (kind === 'MessageEvent') {
-    const llm = isRecord(event.llm_message) ? event.llm_message : isRecord(event.message) ? event.message : {};
+    const llm = isRecord(event.llm_message)
+      ? event.llm_message
+      : isRecord(event.message)
+        ? event.message
+        : {};
     const text = contentText(llm.content);
     if (text.trim() === '') return undefined;
-    const role = asString(llm.role) ?? asString(event.source) ?? 'user';
-    return {
-      message: { role, text: redactString(text, secrets), kind: 'message' },
-      sortKey: timestamp,
-    };
+    return build(asString(llm.role) ?? asString(event.source) ?? 'user', text, 'message');
   }
 
   if (kind === 'ObservationEvent' && event.tool_name === 'finish') {
     const observation = isRecord(event.observation) ? event.observation : {};
     const text = contentText(observation.content);
     if (text.trim() === '') return undefined;
-    return {
-      message: { role: 'agent', text: redactString(text, secrets), kind: 'final' },
-      sortKey: timestamp,
-    };
+    return build('agent', text, 'final');
   }
 
   if (kind === 'ActionEvent') {
     const summary = asString(event.summary);
     if (!summary) return undefined;
     const tool = asString(event.tool_name) ?? 'action';
-    return {
-      message: {
-        role: 'agent',
-        text: redactString(`[${tool}] ${summary}`, secrets),
-        kind: 'action',
-      },
-      sortKey: timestamp,
-    };
+    return build('agent', `[${tool}] ${summary}`, 'action');
   }
 
   return undefined;
 }
 
-export function createOpenHandsBridge(ctx: AdapterContext): Bridge {
-  function baseUrl(): string {
-    const configured = asString(ctx.env.BRIDGESTRUCT_OPENHANDS_BASE) ?? DEFAULT_BASE;
-    return configured.replace(/\/+$/, '');
-  }
+function byTimestamp(a: BridgeMessage, b: BridgeMessage): number {
+  if (a.timestamp === b.timestamp) return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  return a.timestamp < b.timestamp ? -1 : 1;
+}
 
-  function requireKey(): string {
-    if (typeof ctx.key === 'string' && ctx.key.trim() !== '') return ctx.key.trim();
-    const found = lookupKey(OPENHANDS_NAME, {
-      env: ctx.env,
-      homedir: ctx.homedir,
-      platform: ctx.platform,
-      appData: ctx.appData,
-      configDir: ctx.configDir,
-      warn: ctx.warn,
+function dedupe(messages: readonly BridgeMessage[]): BridgeMessage[] {
+  const seen = new Set<string>();
+  const kept: BridgeMessage[] = [];
+  for (const message of messages) {
+    if (seen.has(message.id)) continue;
+    seen.add(message.id);
+    kept.push(message);
+  }
+  return kept;
+}
+
+export interface OpenHandsBridgeOptions {
+  /** The connector to use. Default: one over the injected transport. */
+  readonly connector?: OpenHandsConnector;
+}
+
+interface Loaded {
+  readonly record: Record<string, unknown>;
+  readonly state: ConversationState;
+  readonly secrets: readonly string[];
+  readonly key: string;
+}
+
+export function createOpenHandsBridge(
+  ctx: AdapterContext,
+  options: OpenHandsBridgeOptions = {},
+): Bridge {
+  const settings = createSettings(ctx);
+  const baseUrl = settings.text('OPENHANDS_BASE', DEFAULT_BASE).replace(/\/+$/, '');
+  const connector =
+    options.connector ??
+    createOpenHandsConnector({
+      baseUrl,
+      http: createHttpClient({
+        fetch: ctx.fetch,
+        timeoutMs: settings.int('HTTP_TIMEOUT_MS', 30_000, 1_000, 300_000),
+        retries: settings.int('HTTP_RETRIES', 0, 0, 5),
+        retryDelayMs: settings.int('HTTP_RETRY_DELAY_MS', 500, 0, 60_000),
+        allowedHosts: settings.list('ALLOWED_HOSTS'),
+        allowPrivateHosts: settings.bool('ALLOW_PRIVATE_HOSTS', false),
+      }),
     });
-    if (!found) {
-      throw new MissingKeyError(
-        `no key for openhands: set ${envVarFor(OPENHANDS_NAME)} or add "openhands" to ${configFilePath({
-          homedir: ctx.homedir,
-          platform: ctx.platform,
-          appData: ctx.appData,
-          configDir: ctx.configDir,
-          env: ctx.env,
-        })}`,
-      );
-    }
-    return found.key;
+  const store = ctx.store ?? createMemoryCursorStore();
+  const { gate, outbox } = ctx;
+
+  function keyFor(capability: keyof BridgeCapabilities): string {
+    if (!gate) throw new BridgeError('openhands bridge has no capability gate', 'config');
+    return gate.keyFor(OPENHANDS_NAME, capability, CAPABILITIES);
   }
 
-  async function request(
-    method: string,
-    url: string,
-    headers: Record<string, string>,
-    body: unknown,
-    secrets: readonly string[],
-  ): Promise<unknown> {
-    let response: Response;
-    try {
-      response = await ctx.fetch(url, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-    } catch (err) {
-      const reason = err instanceof Error ? err.message : String(err);
-      throw new BridgeError(
-        redactString(`openhands request failed: ${method} ${url} (${reason})`, secrets),
-        'network',
-      );
-    }
-
-    const text = await response.text();
-    let data: unknown = text;
-    if (text.trim() !== '') {
-      try {
-        data = JSON.parse(text);
-      } catch {
-        data = text;
-      }
-    } else {
-      data = null;
-    }
-
-    if (!response.ok) {
-      const raw = typeof data === 'string' ? data : JSON.stringify(data ?? '');
-      const snippet = redactString(raw.slice(0, 300), secrets);
-      throw new BridgeError(
-        `${method} ${redactString(url, secrets)} returned ${response.status}${snippet ? `: ${snippet}` : ''}`,
-        'http',
-        response.status,
-      );
-    }
-    return data;
-  }
-
-  function authHeaders(key: string): Record<string, string> {
-    return {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    };
-  }
-
-  async function getConversation(id: string, key: string): Promise<Record<string, unknown>> {
-    const data = await request(
-      'GET',
-      `${baseUrl()}/api/v1/app-conversations?ids=${encodeURIComponent(id)}`,
-      { Authorization: `Bearer ${key}`, Accept: 'application/json' },
-      undefined,
-      [key],
-    );
-    const record = Array.isArray(data) ? data[0] : data;
-    if (record === undefined || record === null) {
-      throw new NotFoundError(`openhands conversation not found: ${id}`);
-    }
-    if (!isRecord(record)) {
-      throw new BridgeError(
-        `GET app-conversations?ids=${id} returned an unexpected shape (expected an array with the conversation)`,
-        'shape',
-      );
-    }
-    return record;
-  }
-
-  async function fetchEvents(
-    record: Record<string, unknown>,
-    limit: number,
-    key: string,
-  ): Promise<unknown[]> {
-    const conversationUrl = asString(record.conversation_url);
-    if (!conversationUrl) {
-      throw new BridgeError('openhands conversation record has no conversation_url', 'shape');
-    }
-    const sessionKey = asString(record.session_api_key);
-    const headers: Record<string, string> = { Accept: 'application/json' };
-    if (sessionKey) headers['X-Session-API-Key'] = sessionKey;
-    const secrets = sessionKey ? [key, sessionKey] : [key];
-    const url = `${conversationUrl.replace(/\/+$/, '')}/events/search?limit=${limit}&sort_order=TIMESTAMP_DESC`;
-    const data = await request('GET', url, headers, undefined, secrets);
-    return extractItems(data);
-  }
-
-  async function list(options?: ListOptions): Promise<ConversationSummary[]> {
-    const key = requireKey();
-    const limit = clampInt(options?.limit, 20, 1, 100);
-    const data = await request(
-      'GET',
-      `${baseUrl()}/api/v1/app-conversations/search?limit=${limit}`,
-      { Authorization: `Bearer ${key}`, Accept: 'application/json' },
-      undefined,
-      [key],
-    );
-    const summaries: ConversationSummary[] = [];
-    for (const item of extractItems(data)) {
-      const summary = toSummary(item);
-      if (summary) summaries.push(summary);
-    }
-    return summaries;
-  }
-
-  async function read(id: string, options?: ReadOptions): Promise<ConversationRead> {
-    if (!id || id.trim() === '') throw new UsageError('conversation id is required');
-    const key = requireKey();
-    const record = await getConversation(id, key);
+  async function load(id: string): Promise<Loaded> {
+    const key = keyFor('read');
+    const record = await connector.getConversation(key, id);
     const state = toState(record, id);
-    const messageLimit = clampInt(options?.limit, 3, 1, 100);
-    const eventLimit = clampInt(options?.eventLimit, MAX_EVENT_LIMIT, 1, MAX_EVENT_LIMIT);
-    const rawEvents = await fetchEvents(record, eventLimit, key);
     const sessionKey = asString(record.session_api_key);
-    const secrets = sessionKey ? [key, sessionKey] : [key];
+    return { record, state, secrets: sessionKey ? [key, sessionKey] : [key], key };
+  }
 
-    // Events arrive newest first (sort_order=TIMESTAMP_DESC).
-    const mapped: MappedEvent[] = [];
-    for (const raw of rawEvents) {
-      const event = mapEvent(raw, secrets);
-      if (event) mapped.push(event);
-    }
+  async function readNewest(loaded: Loaded, eventLimit: number, limit: number): Promise<ConversationRead> {
+    const page = await connector.searchEvents(loaded.record, loaded.key, {
+      limit: eventLimit,
+      sort: 'TIMESTAMP_DESC',
+    });
+    const mapped = page.items
+      .map((raw) => mapEvent(raw, OPENHANDS_NAME, loaded.state.id, loaded.secrets))
+      .filter((message): message is BridgeMessage => message !== undefined);
 
-    const finalAnswer = mapped.find((event) => event.message.kind === 'final')?.message.text;
-    const messages = mapped
-      .filter((event) => event.message.kind !== 'action')
-      .map((event) => event.message)
-      .reverse()
-      .slice(-messageLimit);
+    const finalAnswer = mapped.find((message) => message.kind === 'final')?.text;
+    const messages = dedupe(mapped)
+      .filter((message) => message.kind !== 'action')
+      .sort(byTimestamp)
+      .slice(-limit);
 
     const result: {
       id: string;
       state: ConversationState;
       messages: BridgeMessage[];
       finalAnswer?: string;
-    } = { id: state.id, state, messages };
+      cursor?: string;
+      hasMore?: boolean;
+    } = { id: loaded.state.id, state: loaded.state, messages, hasMore: page.nextPageId !== null };
     if (finalAnswer !== undefined) result.finalAnswer = finalAnswer;
+    const last = messages.at(-1);
+    if (last) result.cursor = last.id;
     return result;
+  }
+
+  /** Turn a cursor into a timestamp to filter from, and the id to skip. */
+  async function resolveCursor(
+    loaded: Loaded,
+    cursor: string,
+  ): Promise<{ after?: string; excludeId?: string; inclusive: boolean }> {
+    if (isTimestampCursor(cursor)) return { after: cursor, inclusive: false };
+    const events = await connector.getEventsById(loaded.record, loaded.key, [cursor]);
+    const first = events[0];
+    const timestamp = isRecord(first) ? asString(first.timestamp) : undefined;
+    if (!timestamp) {
+      throw new BridgeError(
+        `cursor ${cursor} is neither a known message id nor an ISO timestamp`,
+        'bad_cursor',
+      );
+    }
+    return { after: timestamp, excludeId: cursor, inclusive: true };
+  }
+
+  async function readAfter(loaded: Loaded, readOptions: ReadOptions, eventLimit: number): Promise<ConversationRead> {
+    const cursor = readOptions.cursor as string;
+    const limit = clampInt(readOptions.limit, 100, 1, 500);
+    const maxPages = clampInt(readOptions.maxPages, 3, 1, MAX_PAGES);
+    const boundary = await resolveCursor(loaded, cursor);
+
+    const collected: BridgeMessage[] = [];
+    let pageId: string | undefined;
+    let hasMore = false;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const result = await connector.searchEvents(loaded.record, loaded.key, {
+        limit: eventLimit,
+        sort: 'TIMESTAMP',
+        ...(pageId ? { pageId } : {}),
+        ...(boundary.after ? { timestampGte: boundary.after } : {}),
+      });
+      for (const raw of result.items) {
+        const message = mapEvent(raw, OPENHANDS_NAME, loaded.state.id, loaded.secrets);
+        if (message) collected.push(message);
+      }
+      pageId = result.nextPageId ?? undefined;
+      hasMore = Boolean(pageId);
+      if (!pageId || collected.length >= limit) break;
+    }
+
+    const messages = dedupe(collected)
+      .filter((message) => message.kind !== 'action')
+      .filter((message) => message.id !== boundary.excludeId)
+      .filter((message) => {
+        if (boundary.after === undefined) return true;
+        return boundary.inclusive
+          ? message.timestamp >= boundary.after
+          : message.timestamp > boundary.after;
+      })
+      .sort(byTimestamp)
+      .slice(0, limit);
+
+    const out: {
+      id: string;
+      state: ConversationState;
+      messages: BridgeMessage[];
+      cursor?: string;
+      hasMore?: boolean;
+    } = { id: loaded.state.id, state: loaded.state, messages, hasMore };
+    const last = messages.at(-1);
+    if (last) out.cursor = last.id;
+    return out;
+  }
+
+  async function list(listOptions?: ListOptions): Promise<ConversationSummary[]> {
+    const key = keyFor('list');
+    const limit = clampInt(listOptions?.limit, 20, 1, 100);
+    const data = await connector.listConversations(key, limit);
+    const items = Array.isArray(data)
+      ? data
+      : isRecord(data) && Array.isArray(data.items)
+        ? data.items
+        : [];
+    const summaries: ConversationSummary[] = [];
+    for (const item of items) {
+      const summary = toSummary(item);
+      if (summary) summaries.push(summary);
+    }
+    return summaries;
+  }
+
+  async function read(id: string, readOptions?: ReadOptions): Promise<ConversationRead> {
+    if (!id || id.trim() === '') throw new UsageError('conversation id is required');
+    const loaded = await load(id);
+    const eventLimit = clampInt(readOptions?.eventLimit, MAX_EVENT_LIMIT, 1, MAX_EVENT_LIMIT);
+    if (readOptions?.cursor) return readAfter(loaded, readOptions, eventLimit);
+    const limit = clampInt(readOptions?.limit, 3, 1, 100);
+    return readNewest(loaded, eventLimit, limit);
   }
 
   async function send(id: string, message: string): Promise<SendResult> {
     if (!id || id.trim() === '') throw new UsageError('conversation id is required');
     if (!message || message.trim() === '') throw new UsageError('message text is required');
-    const key = requireKey();
-    await request(
-      'POST',
-      `${baseUrl()}/api/v1/app-conversations/${encodeURIComponent(id)}/send-message`,
-      authHeaders(key),
-      { content: [{ type: 'text', text: message }] },
-      [key],
-    );
-    return { id, ok: true };
+    const key = keyFor('send');
+    await connector.sendMessage(key, id, message);
+    const stored: BridgeMessage = {
+      service: OPENHANDS_NAME,
+      conversationId: id,
+      id: fallbackId([OPENHANDS_NAME, id, String(Date.now()), message]),
+      role: 'user',
+      text: redactString(message, [key]),
+      kind: 'message',
+      timestamp: new Date().toISOString(),
+      raw: { content: [{ type: 'text', text: message }] },
+    };
+    outbox?.append(stored);
+    return { id, ok: true, message: stored };
   }
 
   async function start(input: StartInput): Promise<StartedConversation> {
-    if (!input.message || input.message.trim() === '') throw new UsageError('message text is required');
-    const key = requireKey();
-    const body: Record<string, unknown> = {
-      initial_message: { content: [{ type: 'text', text: input.message }] },
-    };
-    if (input.repository && input.repository !== '-') {
-      body.selected_repository = input.repository;
+    if (!input.message || input.message.trim() === '') {
+      throw new UsageError('message text is required');
     }
-    const data = await request(
-      'POST',
-      `${baseUrl()}/api/v1/app-conversations`,
-      authHeaders(key),
-      body,
-      [key],
-    );
-    const record = Array.isArray(data) ? data[0] : data;
-    if (!isRecord(record)) {
-      throw new BridgeError('POST app-conversations returned an unexpected shape', 'shape');
-    }
+    const key = keyFor('start');
+    const record = await connector.startConversation(key, input);
     const id = asString(record.id) ?? asString(record.conversation_id);
-    if (!id) {
-      throw new BridgeError('POST app-conversations response did not include an id', 'shape');
-    }
+    if (!id) throw new BridgeError('POST app-conversations response did not include an id', 'shape');
     return { id, state: toState(record, id) };
   }
 
   async function status(id: string): Promise<ConversationState> {
     if (!id || id.trim() === '') throw new UsageError('conversation id is required');
-    const key = requireKey();
-    const record = await getConversation(id, key);
+    const key = keyFor('status');
+    const record = await connector.getConversation(key, id);
+    if (!isRecord(record)) throw new NotFoundError(`openhands conversation not found: ${id}`);
     return toState(record, id);
+  }
+
+  async function subscribe(
+    id: string,
+    onMessage: (message: BridgeMessage) => void,
+    subscribeOptions?: SubscribeOptions,
+  ): Promise<Subscription> {
+    if (!id || id.trim() === '') throw new UsageError('conversation id is required');
+    keyFor('read');
+    const storeKey = `${OPENHANDS_NAME}:${id}`;
+    // With no cursor anywhere, the first poll would replay the conversation.
+    // Record the newest message as the baseline instead.
+    if (subscribeOptions?.cursor === undefined && (await store.get(storeKey)) === undefined) {
+      const head = await read(id, { limit: 1 });
+      if (head.cursor) await store.set(storeKey, head.cursor);
+    }
+
+    return startPoller({
+      storeKey,
+      store,
+      cursor: subscribeOptions?.cursor,
+      intervalMs: subscribeOptions?.intervalMs ?? settings.int('POLL_INTERVAL_MS', 5_000, 50, 600_000),
+      maxIntervalMs:
+        subscribeOptions?.maxIntervalMs ?? settings.int('POLL_MAX_INTERVAL_MS', 60_000, 100, 3_600_000),
+      backoffFactor: subscribeOptions?.backoffFactor,
+      signal: subscribeOptions?.signal,
+      onError: subscribeOptions?.onError,
+      emit: onMessage,
+      poll: async (cursor) => {
+        const result = await read(id, {
+          cursor,
+          limit: subscribeOptions?.limit ?? 100,
+          maxPages: 1,
+        });
+        return { messages: result.messages, cursor: result.cursor };
+      },
+    });
   }
 
   return {
     name: OPENHANDS_NAME,
     implemented: true,
     capabilities: CAPABILITIES,
+    inbound: 'poll',
     list,
     read,
     send,
     start,
     status,
+    subscribe,
   };
 }

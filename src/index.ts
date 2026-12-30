@@ -1,32 +1,72 @@
-export { createOpenHandsBridge, OPENHANDS_NAME, runningFromStatus } from './adapters/openhands.ts';
+export { createOpenHandsBridge, mapEvent, OPENHANDS_NAME, runningFromStatus } from './adapters/openhands.ts';
 export { createFreebuffBridge, FREEBUFF_NAME } from './adapters/freebuff.ts';
 export { createVantBridge, VANT_NAME } from './adapters/vant.ts';
 export { createKiloCloudBridge, KILO_CLOUD_NAME } from './adapters/kilo-cloud.ts';
+export { createUnimplementedBridge } from './adapters/unimplemented.ts';
+export type { UnimplementedSpec } from './adapters/unimplemented.ts';
+export { createHttpClient } from './connectors/http.ts';
+export type { HttpClient, HttpClientOptions, HttpRequest } from './connectors/http.ts';
+export { createOpenHandsConnector } from './connectors/openhands.ts';
+export type {
+  EventPage,
+  EventQuery,
+  EventSort,
+  OpenHandsConnector,
+  OpenHandsConnectorOptions,
+} from './connectors/openhands.ts';
 export { configuredBridges, getBridge, isBridgeConfigured, listBridgeNames } from './registry.ts';
 export { configFilePath, envVarFor, lookupKey } from './keys.ts';
 export type { KeyLookupOptions, KeyResult } from './keys.ts';
+export { createKeyGate } from './gate.ts';
+export type { KeyGateOptions } from './gate.ts';
 export { REDACTED, redactError, redactString } from './redact.ts';
+export { createSettings } from './settings.ts';
+export type { Settings } from './settings.ts';
 export { defaultContext, defaultWarn } from './context.ts';
+export { createFileCursorStore, createMemoryCursorStore } from './services/cursor-store.ts';
+export { createOutbox } from './services/outbox.ts';
+export { createRouter, routeKey } from './services/router.ts';
+export type { Route, RouteEndpoint, Router, RouterOptions } from './services/router.ts';
+export { startPoller } from './services/subscribe.ts';
+export type { PollResult, PollerOptions } from './services/subscribe.ts';
+export { createInboundRegistry, createWebhookReceiver } from './services/inbound.ts';
+export type {
+  InboundDelivery,
+  InboundReceiver,
+  InboundRegistry,
+  InboundRequest,
+  InboundTransport,
+  WebhookReceiverSpec,
+} from './services/inbound.ts';
 export {
   BridgeError,
+  CapabilityError,
   MissingKeyError,
   NotFoundError,
   UnsupportedError,
   UsageError,
+  BRIDGE_CAPABILITIES,
 } from './types.ts';
 export type {
   AdapterContext,
   Bridge,
   BridgeCapabilities,
+  BridgeCapability,
   BridgeFactory,
   BridgeMessage,
+  CapabilityGate,
   ConversationRead,
   ConversationState,
   ConversationSummary,
+  InboundMode,
   ListOptions,
   MessageKind,
+  MessageStore,
+  Outbox,
   ReadOptions,
   SendResult,
   StartInput,
   StartedConversation,
+  SubscribeOptions,
+  Subscription,
 } from './types.ts';

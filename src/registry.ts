@@ -7,7 +7,6 @@ import { createKiloCloudBridge } from './adapters/kilo-cloud.ts';
 import { createOpenHandsBridge } from './adapters/openhands.ts';
 import { createVantBridge } from './adapters/vant.ts';
 import { defaultContext } from './context.ts';
-import { lookupKey } from './keys.ts';
 import { BridgeError } from './types.ts';
 import type { AdapterContext, Bridge, BridgeFactory } from './types.ts';
 
@@ -46,22 +45,8 @@ export function getBridge(name: string, ctx?: Partial<AdapterContext>): Bridge {
 /** True when a key is available for this service (env var or keys.json). */
 export function isBridgeConfigured(name: string, ctx?: Partial<AdapterContext>): boolean {
   const context = contextOf(ctx);
-  if (typeof context.key === 'string' && context.key.trim() !== '') return true;
-  try {
-    return (
-      lookupKey(name, {
-        env: context.env,
-        homedir: context.homedir,
-        platform: context.platform,
-        appData: context.appData,
-        configDir: context.configDir,
-        warn: context.warn,
-      }) !== undefined
-    );
-  } catch {
-    // A broken config file is reported when the bridge is used, not as "not configured".
-    return true;
-  }
+  if (!context.gate) return false;
+  return context.gate.hasKey(name.trim().toLowerCase());
 }
 
 /** Every registered service that has a key, so a caller can loop over them. */

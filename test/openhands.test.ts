@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { createOpenHandsBridge } from '../src/adapters/openhands.ts';
+import { createOpenHandsBridge, mapEvent } from '../src/adapters/openhands.ts';
 import { defaultContext } from '../src/context.ts';
 import { BridgeError, MissingKeyError, NotFoundError } from '../src/types.ts';
-import type { AdapterContext } from '../src/types.ts';
+import type { AdapterContext, BridgeMessage } from '../src/types.ts';
 import { json, mockFetch, text } from './helpers.ts';
 import type { Call } from './helpers.ts';
 
@@ -39,6 +39,30 @@ function conversationRecord(overrides: Record<string, unknown> = {}): Record<str
     selected_repository: 'dhaupin/synmergia',
     selected_branch: 'cairn',
     ...overrides,
+  };
+}
+
+function messageEvent(
+  id: string,
+  timestamp: string,
+  body: string,
+  role = 'assistant',
+): Record<string, unknown> {
+  return {
+    id,
+    kind: 'MessageEvent',
+    timestamp,
+    llm_message: { role, content: [{ type: 'text', text: body }] },
+  };
+}
+
+function finishEvent(id: string, timestamp: string, body: string): Record<string, unknown> {
+  return {
+    id,
+    kind: 'ObservationEvent',
+    tool_name: 'finish',
+    timestamp,
+    observation: { content: [{ type: 'text', text: body }] },
   };
 }
 
@@ -81,38 +105,21 @@ test('list calls the search endpoint and maps conversations without leaking sess
   assert.ok(!JSON.stringify(result).includes(KEY));
 });
 
-test('read uses the ids form, then events/search with X-Session-API-Key, and maps events', async () => {
+test('read returns the newest messages in the normal shape, oldest first', async () => {
   const events = {
     items: [
+      finishEvent('e4', '2026-12-30T20:05:04Z', 'All done.'),
       {
-        kind: 'ObservationEvent',
-        tool_name: 'finish',
-        timestamp: '2026-12-30T20:05:04Z',
-        observation: { content: [{ type: 'text', text: 'All done.' }] },
-      },
-      {
+        id: 'e3',
         kind: 'ActionEvent',
         tool_name: 'bash',
         summary: 'npm test',
         timestamp: '2026-12-30T20:05:03Z',
       },
-      {
-        kind: 'ObservationEvent',
-        tool_name: 'bash',
-        timestamp: '2026-12-30T20:05:02Z',
-        observation: { content: [{ type: 'text', text: 'intermediate output' }] },
-      },
-      {
-        kind: 'MessageEvent',
-        timestamp: '2026-12-30T20:05:01Z',
-        llm_message: { role: 'assistant', content: [{ type: 'text', text: 'Working on it.' }] },
-      },
-      {
-        kind: 'MessageEvent',
-        timestamp: '2026-12-30T20:05:00Z',
-        llm_message: { role: 'user', content: 'Please fix the build.' },
-      },
+      messageEvent('e2', '2026-12-30T20:05:01Z', 'Working on it.'),
+      messageEvent('e1', '2026-12-30T20:05:00Z', 'Please fix the build.', 'user'),
     ],
+    next_page_id: null,
   };
   const { fetch, calls } = mockFetch((call) => {
     if (call.url.includes('/events/search')) return json(events);
@@ -122,11 +129,7 @@ test('read uses the ids form, then events/search with X-Session-API-Key, and map
 
   const result = await bridge.read(CONV_ID, { limit: 3 });
 
-  assert.equal(calls.length, 2);
-  assert.equal(
-    calls[0]?.url,
-    'https://app.all-hands.dev/api/v1/app-conversations?ids=880023951d16497a9b91d1dc39643d7b',
-  );
+  assert.equal(calls[0]?.url, `https://app.all-hands.dev/api/v1/app-conversations?ids=${CONV_ID}`);
   assert.equal(calls[0]?.headers.authorization, `Bearer ${KEY}`);
   assert.equal(
     calls[1]?.url,
@@ -144,23 +147,152 @@ test('read uses the ids form, then events/search with X-Session-API-Key, and map
     branch: 'cairn',
   });
   assert.equal(result.finalAnswer, 'All done.');
-  assert.deepEqual(result.messages, [
-    { role: 'user', text: 'Please fix the build.', kind: 'message' },
-    { role: 'assistant', text: 'Working on it.', kind: 'message' },
-    { role: 'agent', text: 'All done.', kind: 'final' },
-  ]);
+  assert.deepEqual(
+    result.messages.map((message) => [
+      message.service,
+      message.conversationId,
+      message.id,
+      message.role,
+      message.kind,
+      message.text,
+    ]),
+    [
+      ['openhands', CONV_ID, 'e1', 'user', 'message', 'Please fix the build.'],
+      ['openhands', CONV_ID, 'e2', 'assistant', 'message', 'Working on it.'],
+      ['openhands', CONV_ID, 'e4', 'agent', 'final', 'All done.'],
+    ],
+  );
+  assert.equal(result.messages[0]?.timestamp, '2026-12-30T20:05:00Z');
+  assert.equal(result.cursor, 'e4');
+  assert.equal(result.hasMore, false);
+});
+
+test('read with a timestamp cursor asks for events at or after it and returns only what is newer', async () => {
+  const { fetch, calls } = mockFetch((call) => {
+    if (call.url.includes('/events/search')) {
+      return json({
+        items: [
+          messageEvent('e3', '2026-12-30T20:05:02Z', 'third'),
+          messageEvent('e2', '2026-12-30T20:05:01Z', 'second'),
+        ],
+        next_page_id: null,
+      });
+    }
+    return json([conversationRecord()]);
+  });
+  const bridge = createOpenHandsBridge(context({ fetch }));
+
+  const result = await bridge.read(CONV_ID, { cursor: '2026-12-30T20:05:01Z' });
+
+  const search = calls.find((call: Call) => call.url.includes('/events/search'));
+  assert.ok(search);
+  const url = new URL(search.url);
+  assert.equal(url.searchParams.get('sort_order'), 'TIMESTAMP');
+  assert.equal(url.searchParams.get('timestamp__gte'), '2026-12-30T20:05:01Z');
+  assert.equal(url.searchParams.get('page_id'), null);
+  assert.deepEqual(
+    result.messages.map((message) => message.id),
+    ['e3'],
+  );
+});
+
+test('read with a message-id cursor resolves the event, then pages with next_page_id', async () => {
+  const { fetch, calls } = mockFetch((call) => {
+    if (call.url.includes('/events/search')) {
+      const pageId = new URL(call.url).searchParams.get('page_id');
+      if (pageId === 'page-2') {
+        return json({
+          items: [messageEvent('e4', '2026-12-30T20:05:04Z', 'fourth')],
+          next_page_id: null,
+        });
+      }
+      return json({
+        items: [
+          messageEvent('e2', '2026-12-30T20:05:02Z', 'second'),
+          messageEvent('e1', '2026-12-30T20:05:01Z', 'first'),
+        ],
+        next_page_id: 'page-2',
+      });
+    }
+    if (call.url.includes('/events?')) {
+      return json([messageEvent('e1', '2026-12-30T20:05:01Z', 'first')]);
+    }
+    return json([conversationRecord()]);
+  });
+  const bridge = createOpenHandsBridge(context({ fetch }));
+
+  const result = await bridge.read(CONV_ID, { cursor: 'e1' });
+
+  const lookup = calls.find((call: Call) => call.url.includes('/events?id='));
+  assert.ok(lookup);
+  assert.ok(lookup.url.includes('id=e1'));
+
+  const searches = calls.filter((call: Call) => call.url.includes('/events/search'));
+  assert.equal(searches.length, 2);
+  assert.equal(
+    new URL(searches[0]?.url ?? '').searchParams.get('timestamp__gte'),
+    '2026-12-30T20:05:01Z',
+  );
+  assert.equal(new URL(searches[1]?.url ?? '').searchParams.get('page_id'), 'page-2');
+
+  // The cursor message itself is not returned; its siblings and everything
+  // newer are, in order.
+  assert.deepEqual(
+    result.messages.map((message) => message.id),
+    ['e2', 'e4'],
+  );
+  assert.equal(result.cursor, 'e4');
+});
+
+test('read stops paging once it has enough messages and reports hasMore', async () => {
+  const { fetch, calls } = mockFetch((call) => {
+    if (call.url.includes('/events/search')) {
+      return json({
+        items: [messageEvent('e2', '2026-12-30T20:05:02Z', 'second')],
+        next_page_id: 'page-2',
+      });
+    }
+    return json([conversationRecord()]);
+  });
+  const bridge = createOpenHandsBridge(context({ fetch }));
+
+  const result = await bridge.read(CONV_ID, { cursor: '2026-12-30T20:05:00Z', limit: 1 });
+
+  assert.equal(calls.filter((call: Call) => call.url.includes('/events/search')).length, 1);
+  assert.equal(result.messages.length, 1);
+  assert.equal(result.hasMore, true);
+});
+
+test('an unknown cursor is refused instead of silently replaying the conversation', async () => {
+  const { fetch } = mockFetch((call) => {
+    if (call.url.includes('/events?')) return json([]);
+    return json([conversationRecord()]);
+  });
+  const bridge = createOpenHandsBridge(context({ fetch }));
+
+  await assert.rejects(
+    () => bridge.read(CONV_ID, { cursor: 'not-a-real-id' }),
+    (err: unknown) => {
+      assert.ok(err instanceof BridgeError);
+      assert.equal(err.code, 'bad_cursor');
+      return true;
+    },
+  );
 });
 
 test('read encodes the id and clamps the event limit to 100', async () => {
   const { fetch, calls } = mockFetch((call) => {
-    if (call.url.includes('/events/search')) return json({ items: [] });
+    if (call.url.includes('/events/search')) return json({ items: [], next_page_id: null });
     return json([conversationRecord()]);
   });
   const bridge = createOpenHandsBridge(context({ fetch }));
 
   await bridge.read('id with/slash', { eventLimit: 500, limit: 1 });
 
-  assert.equal(calls[0]?.url, 'https://app.all-hands.dev/api/v1/app-conversations?ids=id%20with%2Fslash');
+  assert.equal(
+    calls[0]?.url,
+    'https://app.all-hands.dev/api/v1/app-conversations?ids=id%20with%2Fslash',
+  );
   assert.ok(calls[1]?.url.endsWith('/events/search?limit=100&sort_order=TIMESTAMP_DESC'));
 });
 
@@ -189,23 +321,40 @@ test('status maps execution_status to running, finished or unknown', async () =>
   }
 });
 
-test('send posts a text content block to send-message and keeps the conversation', async () => {
+test('send posts a text block, stores the message in the outbox and returns it', async () => {
   const { fetch, calls } = mockFetch(() => json({ ok: true }));
-  const bridge = createOpenHandsBridge(context({ fetch }));
+  const ctx = context({ fetch });
+  const bridge = createOpenHandsBridge(ctx);
 
   const result = await bridge.send('conv id/1', 'continue with the fix');
 
-  assert.equal(calls.length, 1);
   assert.equal(calls[0]?.method, 'POST');
   assert.equal(
     calls[0]?.url,
     'https://app.all-hands.dev/api/v1/app-conversations/conv%20id%2F1/send-message',
   );
-  assert.equal(calls[0]?.headers.authorization, `Bearer ${KEY}`);
   assert.deepEqual(JSON.parse(calls[0]?.body ?? 'null'), {
     content: [{ type: 'text', text: 'continue with the fix' }],
   });
-  assert.deepEqual(result, { id: 'conv id/1', ok: true });
+  assert.equal(result.id, 'conv id/1');
+  assert.equal(result.ok, true);
+  assert.equal(result.message.text, 'continue with the fix');
+  assert.equal(result.message.service, 'openhands');
+  assert.equal(result.message.conversationId, 'conv id/1');
+  assert.equal(result.message.role, 'user');
+  assert.equal(ctx.outbox?.has(result.message.id), true);
+});
+
+test('send is not retried, so a 5xx cannot deliver the message twice', async () => {
+  const { fetch, calls } = mockFetch(() => json({ detail: 'boom' }, 503));
+  const bridge = createOpenHandsBridge(context({ fetch }));
+
+  await assert.rejects(() => bridge.send(CONV_ID, 'hello'), (err: unknown) => {
+    assert.ok(err instanceof BridgeError);
+    assert.equal(err.status, 503);
+    return true;
+  });
+  assert.equal(calls.length, 1);
 });
 
 test('start posts initial_message with an optional selected_repository', async () => {
@@ -239,9 +388,7 @@ test('start without a repository omits selected_repository (and accepts "-")', a
 test('a missing key names the env var and file path without making a request', async () => {
   const homedir = tmpHome();
   const { fetch, calls } = mockFetch(() => json({}));
-  const bridge = createOpenHandsBridge(
-    context({ fetch, env: {}, homedir }),
-  );
+  const bridge = createOpenHandsBridge(context({ fetch, env: {}, homedir }));
 
   await assert.rejects(() => bridge.list(), (err: unknown) => {
     assert.ok(err instanceof MissingKeyError);
@@ -314,7 +461,10 @@ test('BRIDGESTRUCT_OPENHANDS_BASE overrides the base URL', async () => {
   const bridge = createOpenHandsBridge(
     context({
       fetch,
-      env: { BRIDGESTRUCT_OPENHANDS_KEY: KEY, BRIDGESTRUCT_OPENHANDS_BASE: 'https://oh.example.test/' },
+      env: {
+        BRIDGESTRUCT_OPENHANDS_KEY: KEY,
+        BRIDGESTRUCT_OPENHANDS_BASE: 'https://oh.example.test/',
+      },
     }),
   );
 
@@ -323,16 +473,29 @@ test('BRIDGESTRUCT_OPENHANDS_BASE overrides the base URL', async () => {
   assert.equal(calls[0]?.url, 'https://oh.example.test/api/v1/app-conversations/search?limit=1');
 });
 
+test('a host outside BRIDGESTRUCT_ALLOWED_HOSTS is refused before any request', async () => {
+  const { fetch, calls } = mockFetch(() => json({ items: [] }));
+  const bridge = createOpenHandsBridge(
+    context({
+      fetch,
+      env: { BRIDGESTRUCT_OPENHANDS_KEY: KEY, BRIDGESTRUCT_ALLOWED_HOSTS: 'other.example.test' },
+    }),
+  );
+
+  await assert.rejects(() => bridge.list(), (err: unknown) => {
+    assert.ok(err instanceof BridgeError);
+    assert.equal(err.code, 'host_not_allowed');
+    return true;
+  });
+  assert.equal(calls.length, 0);
+});
+
 test('event text passes through redaction before it reaches the caller', async () => {
   const { fetch } = mockFetch((call) => {
     if (call.url.includes('/events/search')) {
       return json({
-        items: [
-          {
-            kind: 'MessageEvent',
-            llm_message: { role: 'assistant', content: `leaked ${KEY}` },
-          },
-        ],
+        items: [messageEvent('e1', '2026-12-30T20:05:00Z', `leaked ${KEY}`)],
+        next_page_id: null,
       });
     }
     return json([conversationRecord()]);
@@ -343,4 +506,20 @@ test('event text passes through redaction before it reaches the caller', async (
 
   assert.ok(!result.messages[0]?.text.includes(KEY));
   assert.match(result.messages[0]?.text ?? '', /\[redacted\]/);
+});
+
+test('mapEvent keeps the service payload in raw and invents a stable id only when needed', () => {
+  const withoutId = {
+    kind: 'MessageEvent',
+    timestamp: '2026-12-30T20:05:00Z',
+    llm_message: { role: 'user', content: 'hi' },
+  };
+  const first = mapEvent(withoutId, 'openhands', CONV_ID) as BridgeMessage;
+  const second = mapEvent(withoutId, 'openhands', CONV_ID) as BridgeMessage;
+
+  assert.equal(first.id, second.id);
+  assert.match(first.id, /^local-[0-9a-f]+$/);
+  assert.equal(first.raw, withoutId);
+  assert.equal(first.service, 'openhands');
+  assert.equal(first.conversationId, CONV_ID);
 });
