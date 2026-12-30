@@ -225,6 +225,30 @@ Adding a service takes one adapter file and one registry line:
 
 The CLI (`bridgestruct <name> ...`), `configuredBridges()` and the router pick the new service up with no other change. If the service has its own endpoints, put them in `src/connectors/<name>.ts` so the adapter stays pure translation.
 
+## The site, the docs and the release lanes
+
+coreforge owns the shell: the landing at
+[bridgestruct.creadev.org](https://bridgestruct.creadev.org), the docs at
+[docs.creadev.org/bridgestruct](https://docs.creadev.org/bridgestruct), and the
+publish and release lanes. The identity lives once, in `site.config.js`; the
+landing, the docs config, the theme projection and the webmanifest are all
+derived from it.
+
+```bash
+npm run sync        # regenerate the derived surfaces (edit site.config.js, then this)
+npm run sync:check  # refuse drift, as CI does
+npm run build:site  # prerender the landing, then audit the shipped bytes
+npm run site:check  # the tree gates
+npm run doctor      # the full battery: config, surfaces, lanes, every gate
+```
+
+`docs/` is the docs source and `docs/index.md` is this project's page. The
+package gate (`npm run check`) and `ci.yml` are unchanged and stay this repo's
+own; the shell's `test.yml` adds the site battery beside them.
+
+Nothing in this repo publishes or deploys on its own: `publish.yml` runs only on
+`workflow_dispatch`, and the deploy lanes are gated to `main`.
+
 ## Layout
 
 The layers follow the struct-family law, enforced by review rather than a script in this repo:

@@ -174,9 +174,9 @@ drop.
 | Service | Receiver today | How |
 | --- | --- | --- |
 | `openhands` | Yes | Polling (`Bridge.subscribe`) |
-| `freebuff` | No | — |
-| `vant` | No | — |
-| `kilo-cloud` | No | — |
+| `freebuff` | No | n/a |
+| `vant` | No | n/a |
+| `kilo-cloud` | No | n/a |
 
 No service has a webhook receiver in this version. `src/services/inbound.ts`
 defines the seam: an `InboundReceiver` with a `transport` (`poll` or `webhook`),
@@ -301,7 +301,7 @@ change.
 
 ## Layout
 
-```
+```text
 src/adapters/    translate only; no dial, no fs, no timers, no child_process
 src/connectors/  the only layer that dials, with the transport injected
 src/services/    the only layer that holds state across events
@@ -323,7 +323,7 @@ configuration. `src/registry.ts` is the library's composition root.
 
 `@creadev.org/api`'s `ApiClient` is not used as the HTTP client: it dials
 through the global `fetch` with no injection point, and an injectable transport
-is the one thing the connector layer cannot give up — it is what keeps tests off
+is the one thing the connector layer cannot give up - it is what keeps tests off
 the network. Its `parseRetryAfter` is reused instead, and `@creadev.org/qos`
 runs the retry loop.
 
