@@ -63,9 +63,9 @@ await subscription.close();
 | --- | --- |
 | `BridgeMessage` | `service`, `conversationId`, `id`, `role`, `text`, `kind` (`message`, `action` or `final`), `timestamp`, `raw` |
 | `ConversationSummary` | `id`, `title?`, `status?`, `repository?`, `branch?`, `updatedAt?` |
-| `ConversationState` | `id`, `running` (`true`, `false` or `null`), `status` (raw), `sandbox?`, `title?`, `repository?`, `branch?` |
+| `ConversationState` | `id`, `running` (`true`, `false` or `null`), `status` (raw), `sandbox?`, `idle?`, `resumable?`, `lastActivityAt?`, `title?`, `repository?`, `branch?` |
 | `ConversationRead` | `id`, `state`, `messages` (oldest first), `finalAnswer?`, `cursor?`, `hasMore?` |
-| `SendResult` | `id`, `ok`, `message` (the stored `BridgeMessage`) |
+| `SendResult` | `id`, `ok`, `message` (the stored `BridgeMessage`), `resumed?`, `waitedMs?` |
 | `StartedConversation` | `id`, `state?` |
 | `Subscription` | `closed`, `close()` |
 
@@ -174,9 +174,9 @@ drop.
 | Service | Receiver today | How |
 | --- | --- | --- |
 | `openhands` | Yes | Polling (`Bridge.subscribe`) |
-| `freebuff` | No | — |
-| `vant` | No | — |
-| `kilo-cloud` | No | — |
+| `freebuff` | No | n/a |
+| `vant` | No | n/a |
+| `kilo-cloud` | No | n/a |
 
 No service has a webhook receiver in this version. `src/services/inbound.ts`
 defines the seam: an `InboundReceiver` with a `transport` (`poll` or `webhook`),
@@ -245,8 +245,25 @@ the shapes agent-service payloads carry.
 | `BRIDGESTRUCT_HTTP_RETRY_DELAY_MS` | `500` | Base delay between retries |
 | `BRIDGESTRUCT_ALLOWED_HOSTS` | *(empty: any public host)* | Comma-separated host allowlist |
 | `BRIDGESTRUCT_ALLOW_PRIVATE_HOSTS` | `0` | Allow loopback and private addresses |
-| `BRIDGESTRUCT_POLL_INTERVAL_MS` | `5000` | `subscribe` interval |
-| `BRIDGESTRUCT_POLL_MAX_INTERVAL_MS` | `60000` | Backoff ceiling |
+| `BRIDGESTRUCT_POLL_INTERVAL_MS` | `5000` | Global `subscribe` interval (the endpoint name wins) |
+| `BRIDGESTRUCT_POLL_MAX_INTERVAL_MS` | `60000` | Global backoff ceiling (the endpoint name wins) |
+
+The timing block is per service, so one endpoint's poll does not set another's.
+`<SERVICE>` is the service name upper-cased with dashes as underscores:
+`BRIDGESTRUCT_OPENHANDS_POLL_MS`, `BRIDGESTRUCT_KILO_CLOUD_POLL_MS`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `BRIDGESTRUCT_<SERVICE>_POLL_MS` | `5000` | Event poll interval |
+| `BRIDGESTRUCT_<SERVICE>_POLL_MAX_MS` | `60000` | Backoff ceiling for a failed poll |
+| `BRIDGESTRUCT_<SERVICE>_HEARTBEAT_MS` | `300000`, `0` turns it off | State probe cadence once the conversation is quiet |
+| `BRIDGESTRUCT_<SERVICE>_IDLE_AFTER_MS` | `600000` | Quiet time before the first heartbeat |
+| `BRIDGESTRUCT_<SERVICE>_RESUME_TIMEOUT_MS` | `180000`, `0` turns the wait off | How long `send` waits for an idle agent |
+| `BRIDGESTRUCT_<SERVICE>_RESUME_POLL_MS` | `5000` | State probe cadence while waiting |
+
+Every default is what the code did before the block existed, so an install that
+sets nothing behaves as it did. A value that is not a number, or is outside the
+range, is a config error that names the variable it came from.
 
 Settings are read through `@creadev.org/config` with the injected environment
 checked first, so a test never has to touch `process.env`.
@@ -258,6 +275,48 @@ the hosts it is meant to reach.
 
 A mutation is never retried by default. A 5xx on `send-message` may mean the
 message was stored, and a retry would send it twice.
+
+## Idle agents, and the send that waits
+
+A cloud sandbox stops an agent that sits idle, and a resume takes one to two
+minutes. A `send` that returned the moment the POST came back would look like a
+dropped message in that window, so the state names the case and the send waits
+for it.
+
+`status` reports both halves of the picture:
+
+| Field | Meaning |
+| --- | --- |
+| `running` | The agent is executing right now (`true`, `false`, or `null` when the service did not say) |
+| `status` | The service's raw status string |
+| `sandbox` | The service's raw sandbox status |
+| `idle` | The agent is stopped and the sandbox is alive, so a send resumes it |
+| `resumable` | The service will accept a send now and resume the agent |
+| `lastActivityAt` | The service's own newest activity timestamp, when it gives one |
+
+`idle` is absent when the service said nothing usable, and `false` when the agent
+is running or the sandbox is gone. A bridge never guesses: a state it cannot
+read is not called idle.
+
+`send` reads the state first. Against an idle agent it posts, then probes
+`status` every `RESUME_POLL_MS` until the agent runs again, the state goes
+terminal, or `RESUME_TIMEOUT_MS` passes:
+
+```typescript
+const result = await bridge.send(id, 'carry on');
+// { ok: true, resumed: true, waitedMs: 15000, message: { ... } }
+// { ok: true, resumed: false, waitedMs: 180000, message: { ... } }
+// { ok: true, message: { ... } }   // the agent was already running
+```
+
+A timeout is not a failure. The service accepted the message and queued it, so
+`ok` stays `true` and `resumed` says what happened; the message is in the outbox
+either way. Only the POST can fail, and a refused POST is still an error.
+
+`subscribe` watches a quiet conversation too: once nothing has arrived for
+`IDLE_AFTER_MS`, it reads the state every `HEARTBEAT_MS` and hands it to
+`onState`, so an agent that stops between messages is visible without a message
+to prove it.
 
 ## CLI
 
@@ -276,7 +335,20 @@ bridgestruct --version
 `send` adds a follow-up to the same conversation. `start` creates a new one, so
 it is for new work only. `last` prints the most recent messages and the final
 answer, then the state line. `follow` prints messages as they arrive until
-Ctrl-C or `--max`. `route` forwards between two services; `--once` runs a single
+Ctrl-C or `--max`, and prints the state line when a heartbeat reports one.
+
+`status` prints the state line, which names an idle agent:
+
+```text
+880023951d16497a9b91d1dc39643d7b | status: finished (finished) | sandbox: running | idle: yes, resumable: yes
+```
+
+`send` says whether it waited:
+
+```text
+sent to 880023951d16497a9b91d1dc39643d7b (agent was idle, resumed after 10s)
+sent to 880023951d16497a9b91d1dc39643d7b (agent was idle, not resumed within 3m; the message is queued)
+``` `route` forwards between two services; `--once` runs a single
 pass and exits, which is what a test or a cron job wants.
 
 Exit codes: `0` ok, `1` error, `2` usage error.
@@ -301,7 +373,7 @@ change.
 
 ## Layout
 
-```
+```text
 src/adapters/    translate only; no dial, no fs, no timers, no child_process
 src/connectors/  the only layer that dials, with the transport injected
 src/services/    the only layer that holds state across events
@@ -323,7 +395,7 @@ configuration. `src/registry.ts` is the library's composition root.
 
 `@creadev.org/api`'s `ApiClient` is not used as the HTTP client: it dials
 through the global `fetch` with no injection point, and an injectable transport
-is the one thing the connector layer cannot give up — it is what keeps tests off
+is the one thing the connector layer cannot give up - it is what keeps tests off
 the network. Its `parseRetryAfter` is reused instead, and `@creadev.org/qos`
 runs the retry loop.
 
@@ -355,8 +427,9 @@ its events, send one follow-up) is the owner's to run with a real key.
 
 - Freebuff, Vant and Kilo Cloud adapters (slots only).
 - Webhook receivers for any service.
+- A queue in front of an idle agent: `send` waits for the resume, it does not
+  hold the message across a restart.
 - pipestruct-backed capability gate.
-- coreforge site and docs rig.
 - OS keychain lookup.
 - Hosted bridge for phone-only users.
 - Publishing to npm or PyPI (the owner does that).

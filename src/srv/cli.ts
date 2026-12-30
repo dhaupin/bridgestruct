@@ -16,8 +16,10 @@ import { BridgeError, UsageError } from '../types.ts';
 import type {
   AdapterContext,
   Bridge,
+  Clock,
   ConversationState,
   MessageStore,
+  SendResult,
   Subscription,
 } from '../types.ts';
 
@@ -33,6 +35,8 @@ export interface CliIO {
   readonly warn?: (message: string) => void;
   readonly key?: string;
   readonly store?: MessageStore;
+  /** Time. Default: the system clock; a test injects one so a resume wait is instant. */
+  readonly clock?: Clock;
 }
 
 const USAGE = [
@@ -106,8 +110,25 @@ function flagInt(flags: ReadonlyMap<string, string>, name: string, fallback: num
 function stateLine(state: ConversationState): string {
   const label = state.running === true ? 'running' : state.running === false ? 'finished' : 'unknown';
   const parts = [`status: ${state.status} (${label})`, `sandbox: ${state.sandbox ?? 'unknown'}`];
+  // "Stopped but the box is alive" is the state worth naming: a send resumes it.
+  if (state.idle === true) parts.push('idle: yes, resumable: yes');
+  else if (state.idle === false) parts.push('idle: no');
+  if (state.lastActivityAt) parts.push(`last activity: ${state.lastActivityAt}`);
   if (state.title) parts.push(`title: ${state.title}`);
   return parts.join(' | ');
+}
+
+function seconds(ms: number): string {
+  const value = ms / 1000;
+  return `${Number.isInteger(value) ? value : value.toFixed(1)}s`;
+}
+
+function sendLine(id: string, result: SendResult): string {
+  if (result.waitedMs === undefined) return `sent to ${id}`;
+  if (result.resumed === true) {
+    return `sent to ${id} (agent was idle, resumed after ${seconds(result.waitedMs)})`;
+  }
+  return `sent to ${id} (agent was idle, not resumed within ${seconds(result.waitedMs)}; the message is queued)`;
 }
 
 function capabilitiesLine(bridge: Bridge): string {
@@ -163,6 +184,7 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
     warn: io.warn ?? warnOnce,
     key: io.key,
     store,
+    clock: io.clock,
   });
 
   let secrets: string[] = [];
@@ -301,6 +323,7 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
             signal: controller.signal,
             ...(from ? { cursor: from } : {}),
             onError: (error) => stderr(`poll failed: ${redactString(error.message, secrets)}`),
+            onState: (state) => out(`state: ${stateLine(state)}`),
           },
         );
         await waitForAbort(controller.signal);
@@ -317,7 +340,7 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
       const message = words.join(' ');
       if (message.trim() === '') throw new UsageError('send needs a message');
       const result = await bridge.send(id, message);
-      out(`sent to ${result.id}`);
+      out(sendLine(result.id, result));
       return 0;
     }
 

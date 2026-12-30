@@ -142,6 +142,8 @@ test('read returns the newest messages in the normal shape, oldest first', async
     running: false,
     status: 'finished',
     sandbox: 'running',
+    idle: true,
+    resumable: true,
     title: 'Synmergia Scale & Servers',
     repository: 'dhaupin/synmergia',
     branch: 'cairn',
@@ -322,20 +324,29 @@ test('status maps execution_status to running, finished or unknown', async () =>
 });
 
 test('send posts a text block, stores the message in the outbox and returns it', async () => {
-  const { fetch, calls } = mockFetch(() => json({ ok: true }));
+  const { fetch, calls } = mockFetch((call) =>
+    call.method === 'GET'
+      ? json([conversationRecord({ execution_status: 'running', sandbox_status: 'running' })])
+      : json({ ok: true }),
+  );
   const ctx = context({ fetch });
   const bridge = createOpenHandsBridge(ctx);
 
   const result = await bridge.send('conv id/1', 'continue with the fix');
 
-  assert.equal(calls[0]?.method, 'POST');
+  // The state read first is what tells a live agent from an idle one.
+  assert.equal(calls[0]?.method, 'GET');
+  assert.equal(calls[1]?.method, 'POST');
   assert.equal(
-    calls[0]?.url,
+    calls[1]?.url,
     'https://app.all-hands.dev/api/v1/app-conversations/conv%20id%2F1/send-message',
   );
-  assert.deepEqual(JSON.parse(calls[0]?.body ?? 'null'), {
+  assert.deepEqual(JSON.parse(calls[1]?.body ?? 'null'), {
     content: [{ type: 'text', text: 'continue with the fix' }],
   });
+  // A running agent is not waited on.
+  assert.equal(result.resumed, undefined);
+  assert.equal(result.waitedMs, undefined);
   assert.equal(result.id, 'conv id/1');
   assert.equal(result.ok, true);
   assert.equal(result.message.text, 'continue with the fix');
@@ -346,7 +357,11 @@ test('send posts a text block, stores the message in the outbox and returns it',
 });
 
 test('send is not retried, so a 5xx cannot deliver the message twice', async () => {
-  const { fetch, calls } = mockFetch(() => json({ detail: 'boom' }, 503));
+  const { fetch, calls } = mockFetch((call) =>
+    call.method === 'GET'
+      ? json([conversationRecord({ execution_status: 'running', sandbox_status: 'running' })])
+      : json({ detail: 'boom' }, 503),
+  );
   const bridge = createOpenHandsBridge(context({ fetch }));
 
   await assert.rejects(() => bridge.send(CONV_ID, 'hello'), (err: unknown) => {
@@ -354,7 +369,11 @@ test('send is not retried, so a 5xx cannot deliver the message twice', async () 
     assert.equal(err.status, 503);
     return true;
   });
-  assert.equal(calls.length, 1);
+  // One GET, one POST: the POST is not tried again.
+  assert.deepEqual(
+    calls.map((call) => call.method),
+    ['GET', 'POST'],
+  );
 });
 
 test('start posts initial_message with an optional selected_repository', async () => {

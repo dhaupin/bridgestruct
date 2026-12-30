@@ -29,7 +29,13 @@ npm run lint        # eslint
 npm run typecheck   # tsc -p tsconfig.json (src + test)
 npm test            # node --test test/*.test.ts
 npm run build       # tsc -p tsconfig.build.json -> dist/
-npm run check       # lint + typecheck + test
+npm run check       # lint + typecheck + test (the package gate; ci.yml runs it)
+
+npm run sync        # coreforge: regenerate the derived site surfaces
+npm run sync:check  # the drift check CI runs
+npm run build:site  # coreforge build: web prerender + head/shipped audits
+npm run site:check  # coreforge check: the tree gates
+npm run doctor      # coreforge doctor: the full battery, before any push
 ```
 
 Node 24, ESM, `erasableSyntaxOnly` and `verbatimModuleSyntax`: relative imports
@@ -59,6 +65,14 @@ Adding a service: one adapter file plus one line in `REGISTRY`
 
 - A key leaves the process in exactly one place: `CapabilityGate.keyFor`. A
   bridge only asks for a capability it declared.
+- `idle` comes from the service's own state (`execution_status` plus
+  `sandbox_status`), never from a local quiet timer. A running agent that thinks
+  for ten minutes is not idle, and only the service can tell the difference.
+- A send to an idle agent waits for the resume; a timeout is `ok: true,
+  resumed: false`, because the service accepted the message. Only the POST can
+  fail.
+- Every wait reads an injected `Clock` (`ctx.clock`), and the poller reads
+  injected `PollerTimers`. No test may depend on real time passing.
 - A POST is never retried. A 5xx on `send-message` may mean it was stored.
 - No timer survives `Subscription.close()`.
 - Redaction runs before anything is printed, and message text is redacted when it
@@ -81,10 +95,32 @@ global `fetch` with no injection point, which would put tests on the network.
 pipestruct: the seam is `CapabilityGate`; wiring it means routing every call
 through `runPipe`, which is a later round.
 
-coreforge: not wired. Next round runs `npx coreforge create .` from a `site.json`
-answer file, keeps `docs/index.md` as it is, runs `npx coreforge sync` and
-`npx coreforge check`, adds the shared docs-deploy lane, and keeps the package
-`ci.yml` as its own gate.
+coreforge: wired. It owns the shell, the site at `bridgestruct.creadev.org`, the
+docs at `docs.creadev.org/bridgestruct`, and the publish and release lanes.
+
+- The identity lives once, in `site.config.js`. `npm run sync` derives
+  `docs/_config.yml`, `docs/freestruct.config.yml`, `web/src/site.config.js`,
+  `web/src/themes/active.css`, the theme boot and the webmanifest. Never hand
+  edit a generated surface; edit the config and re-sync, or `sync:check` fails.
+- `docs/` is the docs source (Jekyll, deployed by the shared freestruct lane).
+  The shell's own reference pages stay; the landing sample pages were removed
+  when this site was written.
+- `web/` is the landing shell (prestruct prerender). Site-owned seams:
+  `web/src/pages/{Home,Terms,Privacy}.jsx`, `pages/routes.jsx`, `pages/nav.js`,
+  `pages/seo.js`, `pages.css`. `coreforge update` never overwrites them.
+- `.github/workflows/ci.yml` is the package gate (lint, typecheck, test, build)
+  and stays ours. `test.yml`, `docs-deploy.yml`, `staging-ff-sync.yml` and
+  `publish.yml` are the shell's lanes. `publish.yml` is rendered by
+  `coreforge publish declare`: a hand edit there is lost on the next declare.
+- Nothing is deployed or published by an agent. `publish.yml` runs on
+  `workflow_dispatch` only; the tag trigger is a later, deliberate arming.
+
+## The site
+
+`docs/index.md` is the docs source and is site-owned: `coreforge create` never
+clobbers it. The voice gates refuse em dashes (hyphen-only) and a fence without a
+language tag, and the brand census refuses an identity literal outside
+`site.config.js` - so a nav group title says "Start", not the site's name.
 
 ## Verified vs. assumed
 

@@ -1,7 +1,7 @@
 {
   "name": "bridgestruct",
   "version": "0.2.0",
-  "description": "One bridge shape for coding-agent cloud services: list, read, message and start runs across adapters.",
+  "description": "One bridge shape for coding-agent cloud services: list, read, send, start and follow conversations across services, in either direction.",
   "type": "module",
   "license": "MIT",
   "author": "dhaupin",
@@ -39,7 +39,6 @@
   },
   "files": [
     "dist",
-    "docs",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -52,15 +51,26 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node --test test/*.test.ts",
     "check": "npm run lint && npm run typecheck && npm test",
     "prepack": "npm run build",
-    "prepublishOnly": "npm run check && npm run build"
+    "prepublishOnly": "npm run check && npm run build",
+    "sync": "coreforge sync",
+    "sync:check": "coreforge sync --check",
+    "build:web": "npm run build --prefix web",
+    "build:site": "coreforge build",
+    "site:check": "coreforge check",
+    "lint:packs": "coreforge lint-packs",
+    "doctor": "coreforge doctor",
+    "update:check": "coreforge update --check"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
     "@types/node": "^24.0.0",
+    "coreforge": "1.11.3",
     "eslint": "^9.39.0",
+    "packstruct": "1.2.0",
+    "poststruct": "1.7.0",
     "typescript": "^5.9.0",
     "typescript-eslint": "^8.46.0"
   },

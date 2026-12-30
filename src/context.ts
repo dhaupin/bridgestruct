@@ -1,8 +1,11 @@
 import os from 'node:os';
+import { systemClock } from './clock.ts';
 import { createKeyGate } from './gate.ts';
 import { createMemoryCursorStore } from './services/cursor-store.ts';
 import { createOutbox } from './services/outbox.ts';
-import type { AdapterContext, CapabilityGate, MessageStore, Outbox } from './types.ts';
+import type { AdapterContext, CapabilityGate, Clock, MessageStore, Outbox } from './types.ts';
+
+export { systemClock };
 
 export function defaultWarn(message: string): void {
   process.stderr.write(`bridgestruct: warning: ${message}\n`);
@@ -27,5 +30,6 @@ export function defaultContext(partial: Partial<AdapterContext> = {}): AdapterCo
   const store: MessageStore = partial.store ?? createMemoryCursorStore();
   const outbox: Outbox = partial.outbox ?? createOutbox();
   const gate: CapabilityGate = partial.gate ?? createKeyGate(base);
-  return { ...base, store, outbox, gate };
+  const clock: Clock = partial.clock ?? systemClock;
+  return { ...base, store, outbox, gate, clock };
 }
