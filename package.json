@@ -1,6 +1,6 @@
 {
   "name": "bridgestruct",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "One bridge shape for coding-agent cloud services: list, read, message and start runs across adapters.",
   "type": "module",
   "license": "MIT",
@@ -26,7 +26,7 @@
     "node": ">=24"
   },
   "bin": {
-    "bridgestruct": "./dist/cli.js"
+    "bridgestruct": "./dist/srv/cli.js"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -63,5 +63,11 @@
     "eslint": "^9.39.0",
     "typescript": "^5.9.0",
     "typescript-eslint": "^8.46.0"
+  },
+  "dependencies": {
+    "@creadev.org/api": "^0.4.1",
+    "@creadev.org/config": "^0.3.3",
+    "@creadev.org/log": "^0.1.1",
+    "@creadev.org/network": "^0.3.4"
   }
 }

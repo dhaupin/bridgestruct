@@ -1,6 +1,6 @@
-import { envVarFor } from './keys.ts';
-import { UnsupportedError } from './types.ts';
-import type { AdapterContext, Bridge, BridgeCapabilities } from './types.ts';
+import { envVarFor } from '../keys.ts';
+import { UnsupportedError } from '../types.ts';
+import type { AdapterContext, Bridge, BridgeCapabilities } from '../types.ts';
 
 const NONE: BridgeCapabilities = {
   list: false,
@@ -18,7 +18,8 @@ export interface UnimplementedSpec {
 
 /**
  * A declared but empty adapter slot. It keeps the config shape (key name,
- * registry entry) visible without inventing any endpoint.
+ * registry entry) visible without inventing any endpoint, and because it
+ * declares no capability the gate never releases its key.
  */
 export function createUnimplementedBridge(
   spec: UnimplementedSpec,
@@ -32,10 +33,12 @@ export function createUnimplementedBridge(
     name: spec.name,
     implemented: false,
     capabilities: NONE,
+    inbound: 'none',
     list: async () => fail(),
     read: async () => fail(),
     send: async () => fail(),
     start: async () => fail(),
     status: async () => fail(),
+    subscribe: async () => fail(),
   };
 }
