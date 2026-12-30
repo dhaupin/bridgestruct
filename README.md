@@ -254,6 +254,8 @@ npm run build
 
 `staging` is the integration branch. A change is cut from `staging`, opened as a pull request into `staging`, and merged there with a merge commit when CI is green. `main` only receives promotions from `staging`.
 
+Two repository settings make that flow self-enforcing, and neither is on yet: require the `ci` check and a pull request before anything lands on `staging`, and block direct pushes to `main` so a promotion is the only way in.
+
 ## License
 
 MIT

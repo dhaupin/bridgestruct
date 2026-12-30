@@ -18,6 +18,9 @@ the pull request into `staging`, merge there with a merge commit when CI is
 green. `main` only receives promotions from `staging`. No squash, no
 force-push, no history rewrite.
 
+Branch protection is the owner's to turn on: require the `ci` check and a pull
+request on `staging`, and block direct pushes to `main`.
+
 ## Commands
 
 ```bash
