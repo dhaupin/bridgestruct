@@ -24,6 +24,10 @@ export { createSettings } from './settings.ts';
 export type { Settings } from './settings.ts';
 export { defaultContext, defaultWarn } from './context.ts';
 export { createFileCursorStore, createMemoryCursorStore } from './services/cursor-store.ts';
+export { createFileQueue, createMemoryQueue } from './services/queue-store.ts';
+export type { DeliveryQueue, QueuedDelivery } from './services/queue-store.ts';
+export { isRetryableDeliveryError } from './services/delivery.ts';
+export { cursorFilePath, queueDirPath, stateDir } from './paths.ts';
 export { createOutbox } from './services/outbox.ts';
 export { busyPolicyFor, createRouter, routeKey } from './services/router.ts';
 export type { Route, RouteEndpoint, RouteIntent, Router, RouterOptions } from './services/router.ts';
@@ -43,6 +47,7 @@ export {
   CapabilityError,
   MissingKeyError,
   NotFoundError,
+  RateLimitError,
   UnsupportedError,
   UsageError,
   BRIDGE_CAPABILITIES,

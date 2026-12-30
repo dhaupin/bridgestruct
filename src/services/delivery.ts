@@ -8,7 +8,7 @@
  * queue is indistinguishable from a delivered message to a caller that asked
  * for one and got the other.
  */
-import { CapabilityError } from '../types.ts';
+import { BridgeError, CapabilityError, RateLimitError } from '../types.ts';
 import type { BusyPolicy, DeliveryMode, DeliveryOutcome } from '../types.ts';
 
 export const DEFAULT_BUSY_POLICY: BusyPolicy = 'queue';
@@ -50,4 +50,18 @@ export function outcomeFor(
 /** Why a send was refused without posting, phrased for the caller. */
 export function refusalReason(service: string, mode: DeliveryMode): string {
   return `${service} is mid-turn and whenBusy is 'error', so nothing was sent; it ${MODE_WORDS[mode]}`;
+}
+
+/**
+ * A failure worth parking instead of dropping. A rate limit, a dropped
+ * connection and a 5xx may all succeed later; a capability or usage error never
+ * will, so retrying it forever would only hide the mistake.
+ */
+export function isRetryableDeliveryError(error: unknown): boolean {
+  if (error instanceof RateLimitError) return true;
+  if (error instanceof BridgeError) {
+    if (error.code === 'network') return true;
+    if (error.code === 'http') return error.status === undefined || error.status === 429 || error.status >= 500;
+  }
+  return false;
 }

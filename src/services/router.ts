@@ -27,12 +27,16 @@ import type {
   BridgeCapability,
   BridgeMessage,
   BusyPolicy,
+  DeliveryMode,
   MessageKind,
   MessageStore,
   Outbox,
   Subscription,
 } from '../types.ts';
 import { createMemoryCursorStore } from './cursor-store.ts';
+import { isRetryableDeliveryError } from './delivery.ts';
+import { createMemoryQueue } from './queue-store.ts';
+import type { DeliveryQueue, QueuedDelivery } from './queue-store.ts';
 
 import { startPoller } from './subscribe.ts';
 
@@ -76,11 +80,19 @@ export interface RouterOptions {
    * rather than injected into a turn it may not belong to.
    */
   readonly maxAmendmentChars?: number;
+  /**
+   * Where a message waits when the destination will not take it yet. Default:
+   * in memory, which dies with the process; pass `createFileQueue(...)` to keep
+   * it across a restart.
+   */
+  readonly queue?: DeliveryQueue;
 }
 
 export interface Router {
-  /** One pass: forward what arrived since the stored cursor. */
+  /** One pass: retry what is parked, then forward what arrived since the stored cursor. */
   forwardOnce(route: Route): Promise<BridgeMessage[]>;
+  /** What is still waiting for its destination, oldest first. */
+  pending(route?: Route): readonly QueuedDelivery[];
   /** Poll and forward. The first pass only records a baseline, it sends nothing. */
   start(
     route: Route,
@@ -102,8 +114,12 @@ export function busyPolicyFor(
   intent: RouteIntent = 'task',
   text: string,
   maxAmendmentChars = DEFAULT_MAX_AMENDMENT_CHARS,
+  mode: DeliveryMode = 'midstream',
 ): BusyPolicy {
   if (intent !== 'amendment') return 'queue';
+  // A bridge that declared it cannot inject is never asked to: asking would
+  // throw on every pass and the message would never land.
+  if (mode !== 'midstream') return 'queue';
   return text.length <= maxAmendmentChars ? 'inject' : 'queue';
 }
 
@@ -125,6 +141,7 @@ function requireCapability(bridge: Bridge, capability: BridgeCapability): void {
 
 export function createRouter(options: RouterOptions): Router {
   const store = options.store ?? createMemoryCursorStore();
+  const queue = options.queue ?? createMemoryQueue();
   const limit = options.limit ?? 100;
   const maxAmendmentChars = options.maxAmendmentChars ?? DEFAULT_MAX_AMENDMENT_CHARS;
   const seen = new Set<string>();
@@ -140,6 +157,26 @@ export function createRouter(options: RouterOptions): Router {
     }
   };
   const subscriptions: Subscription[] = [];
+
+  /**
+   * Park one message that could not be delivered. The id is the route plus the
+   * source message, so a re-read after a crash replaces the entry instead of
+   * adding a second copy of it.
+   */
+  const park = (key: string, route: Route, message: BridgeMessage, reason: string): void => {
+    const id = `${key}|${message.id}`;
+    const existing = queue.entries().find((entry) => entry.id === id);
+    queue.add({
+      id,
+      route: key,
+      to: { service: route.to.service, conversationId: route.to.conversationId },
+      text: message.text,
+      sourceMessageId: message.id,
+      queuedAt: existing?.queuedAt ?? new Date().toISOString(),
+      attempts: (existing?.attempts ?? 0) + 1,
+      lastError: reason,
+    });
+  };
 
   const bridge = (service: string): Bridge => {
     const found = options.bridges[service];
@@ -162,10 +199,35 @@ export function createRouter(options: RouterOptions): Router {
     requireCapability(to, 'send');
 
     const key = routeKey(route);
+    const sent: BridgeMessage[] = [];
+
+    // Retry first, so a message that waited keeps its place ahead of anything
+    // that arrived while it was waiting.
+    for (const entry of queue.entries()) {
+      if (entry.route !== key) continue;
+      try {
+        const result = await to.send(entry.to.conversationId, entry.text, { whenBusy: 'queue' });
+        if (result.delivery === 'refused') {
+          queue.add({ ...entry, attempts: entry.attempts + 1, lastError: result.reason ?? 'refused' });
+          continue;
+        }
+        queue.remove(entry.id);
+        rememberText(entry.text);
+        sent.push(result.message);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        // Parked either way: a permanent failure still must not vanish, but a
+        // human has to hear about it, because retrying will not fix it.
+        queue.add({ ...entry, attempts: entry.attempts + 1, lastError: reason });
+        if (!isRetryableDeliveryError(err)) {
+          options.onError?.(err instanceof Error ? err : new Error(reason));
+        }
+      }
+    }
+
     const cursor = await store.get(key);
     const read = await from.read(route.from.conversationId, { cursor, limit });
 
-    const sent: BridgeMessage[] = [];
     for (const message of read.messages) {
       if (!forwardable(message, route)) continue;
       const sourceKey = `${message.service}:${message.conversationId}:${message.id}`;
@@ -177,9 +239,21 @@ export function createRouter(options: RouterOptions): Router {
         continue;
       }
 
-      const whenBusy = busyPolicyFor(route.intent, message.text, maxAmendmentChars);
-      const result = await to.send(route.to.conversationId, message.text, { whenBusy });
+      const whenBusy = busyPolicyFor(route.intent, message.text, maxAmendmentChars, to.delivery);
+      let result;
+      try {
+        result = await to.send(route.to.conversationId, message.text, { whenBusy });
+      } catch (err) {
+        if (!isRetryableDeliveryError(err)) throw err;
+        seen.add(sourceKey);
+        park(key, route, message, err instanceof Error ? err.message : String(err));
+        continue;
+      }
       seen.add(sourceKey);
+      if (result.delivery === 'refused') {
+        park(key, route, message, result.reason ?? 'refused');
+        continue;
+      }
       rememberText(message.text);
       sent.push(result.message);
     }
@@ -190,6 +264,11 @@ export function createRouter(options: RouterOptions): Router {
 
   return {
     forwardOnce,
+
+    pending(route) {
+      const entries = queue.entries();
+      return route ? entries.filter((entry) => entry.route === routeKey(route)) : entries;
+    },
 
     async start(route, startOptions) {
       const key = routeKey(route);

@@ -360,6 +360,21 @@ export class NotFoundError extends BridgeError {
   }
 }
 
+/**
+ * The service asked us to slow down. `retryAfterMs` is the wait it named, when
+ * it named one; a caller that cannot wait should park the message rather than
+ * drop it.
+ */
+export class RateLimitError extends BridgeError {
+  readonly retryAfterMs?: number;
+
+  constructor(message: string, retryAfterMs?: number) {
+    super(message, 'rate_limit', 429);
+    this.name = 'RateLimitError';
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
 /** The caller asked for a delivery this service cannot make, for example `inject`. */
 export class CapabilityError extends BridgeError {
   constructor(message: string) {
