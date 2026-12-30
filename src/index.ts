@@ -25,8 +25,8 @@ export type { Settings } from './settings.ts';
 export { defaultContext, defaultWarn } from './context.ts';
 export { createFileCursorStore, createMemoryCursorStore } from './services/cursor-store.ts';
 export { createOutbox } from './services/outbox.ts';
-export { createRouter, routeKey } from './services/router.ts';
-export type { Route, RouteEndpoint, Router, RouterOptions } from './services/router.ts';
+export { busyPolicyFor, createRouter, routeKey } from './services/router.ts';
+export type { Route, RouteEndpoint, RouteIntent, Router, RouterOptions } from './services/router.ts';
 export { startPoller } from './services/subscribe.ts';
 export type { PollResult, PollerOptions } from './services/subscribe.ts';
 export { createInboundRegistry, createWebhookReceiver } from './services/inbound.ts';
@@ -54,16 +54,22 @@ export type {
   BridgeCapability,
   BridgeFactory,
   BridgeMessage,
+  BusyPolicy,
   CapabilityGate,
   ConversationRead,
   ConversationState,
   ConversationSummary,
+  DeliveryMode,
+  DeliveryOutcome,
+  EnvMap,
   InboundMode,
   ListOptions,
   MessageKind,
   MessageStore,
   Outbox,
+  Platform,
   ReadOptions,
+  SendOptions,
   SendResult,
   StartInput,
   StartedConversation,

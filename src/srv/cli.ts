@@ -5,7 +5,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { defaultContext } from '../context.ts';
 import { configFilePath, lookupKey } from '../keys.ts';
 import { redactError, redactString } from '../redact.ts';
@@ -17,6 +17,8 @@ import { BridgeError, UsageError } from '../types.ts';
 import type {
   AdapterContext,
   Bridge,
+  EnvMap,
+  Platform,
   BusyPolicy,
   Clock,
   DeliveryOutcome,
@@ -29,10 +31,10 @@ import type {
 export interface CliIO {
   readonly stdout?: (text: string) => void;
   readonly stderr?: (text: string) => void;
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env?: EnvMap;
   readonly fetch?: typeof fetch;
   readonly homedir?: string;
-  readonly platform?: NodeJS.Platform;
+  readonly platform?: Platform;
   readonly appData?: string;
   readonly configDir?: string;
   readonly warn?: (message: string) => void;
@@ -434,8 +436,27 @@ function secretsFor(service: string, ctx: AdapterContext): string[] {
   return secrets;
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+/**
+ * True when this file is the process entry. An installed `bin` is a symlink
+ * (`node_modules/.bin/bridgestruct`), so `argv[1]` is that link while
+ * `import.meta.url` is the real file: comparing them directly makes the CLI a
+ * silent no-op for every installed user, so both sides are resolved first.
+ */
+function isEntryPoint(invoked: string | undefined): boolean {
+  if (!invoked) return false;
+  try {
+    return fs.realpathSync(invoked) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint(process.argv[1])) {
+  // A closed pipe (`bridgestruct services | head`) is the reader's choice, not a crash.
+  process.stdout.on('error', (err: Error & { code?: string }) => {
+    if (err.code === 'EPIPE') process.exit(0);
+    throw err;
+  });
   main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
   });

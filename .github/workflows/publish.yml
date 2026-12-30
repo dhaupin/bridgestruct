@@ -87,7 +87,9 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          # The floor the package declares (`engines.node`), because publishing
+          # from a version the package refuses to run on proves nothing.
+          node-version: '24'
 
       - name: npm floor for trusted publishing (11.5.1+)
         run: npm install -g npm@^11
@@ -313,7 +315,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: '22' }
+        with: { node-version: '24' }
       # The --npm ladder compares the served tarball to a fresh `npm pack` of the
       # release commit, so both legs must pack with the SAME npm: the pack set is
       # npm-version sensitive (a nested README that one major includes and the
