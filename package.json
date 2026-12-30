@@ -65,7 +65,7 @@
     "update:check": "coreforge update --check"
   },
   "devDependencies": {
-    "@eslint/js": "^9.39.0",
+    "@eslint/js": "^10.0.1",
     "@types/node": "^24.0.0",
     "coreforge": "1.11.3",
     "eslint": "^9.39.0",
