@@ -1,33 +1,8 @@
-# OS / editor
-.DS_Store
-Thumbs.db
-*.swp
-.idea/
-.vscode/
-
-# Logs / temp
-*.log
-tmp/
-.agent_tmp/
-
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
-*.egg-info/
-
-# Node
 node_modules/
 dist/
 coverage/
-.npm/
-.yarn/
-
-# Env / secrets
+*.tgz
 .env
 .env.*
-!.env.example
+keys.json
+.DS_Store

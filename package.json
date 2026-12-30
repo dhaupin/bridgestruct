@@ -1,0 +1,67 @@
+{
+  "name": "bridgestruct",
+  "version": "0.1.0",
+  "description": "One bridge shape for coding-agent cloud services: list, read, message and start runs across adapters.",
+  "type": "module",
+  "license": "MIT",
+  "author": "dhaupin",
+  "homepage": "https://bridgestruct.creadev.org",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dhaupin/bridgestruct.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dhaupin/bridgestruct/issues"
+  },
+  "keywords": [
+    "bridgestruct",
+    "openhands",
+    "coding-agent",
+    "agent",
+    "bridge",
+    "cli",
+    "creadev"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "bridgestruct": "./dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "docs",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint .",
+    "test": "node --test \"test/*.test.ts\"",
+    "check": "npm run lint && npm run typecheck && npm test",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run check && npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "@types/node": "^24.0.0",
+    "eslint": "^9.39.0",
+    "typescript": "^5.9.0",
+    "typescript-eslint": "^8.46.0"
+  }
+}
