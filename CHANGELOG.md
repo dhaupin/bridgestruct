@@ -7,9 +7,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-30
+## [0.9.0] - 2026-12-30
 
-Two-way bridges, and the struct family underneath them.
+Everything since 0.1.0, in one cut. 0.2.0 was staged on `main` but never
+published, so its entries ride here rather than in a heading nobody could
+install: this is the first version a registry carries.
 
 ### Added
 
@@ -43,6 +45,44 @@ Two-way bridges, and the struct family underneath them.
 - Host allowlist and private-address refusal before a dial
   (`@creadev.org/network`), and `Retry-After` handling (`@creadev.org/api` with
   `@creadev.org/qos`). A POST is never retried, so a 5xx cannot send twice.
+- coreforge owns the shell: the landing at bridgestruct.creadev.org, the docs at
+  docs.creadev.org/bridgestruct, and the publish and release lanes, with one
+  identity in `site.config.js` deriving the docs config, the theme projection
+  and the webmanifest through `npm run sync`.
+- `labs/prd-bridgestruct.md`: the goal, the non-goals, the layer law, the
+  per-endpoint poll and idle design, the delivery capability and the future wins
+  with their triggers.
+- `docs/discussions/announcing-v0.2.0.md`: the release post for 0.2.0, kept as
+  history.
+- Per-service timing block: `BRIDGESTRUCT_<SERVICE>_POLL_MS`, `_POLL_MAX_MS`,
+  `_HEARTBEAT_MS`, `_IDLE_AFTER_MS`, `_RESUME_TIMEOUT_MS` (180000) and
+  `_RESUME_POLL_MS`, with the shipped globals as the fallback and every default
+  equal to the behaviour that came before.
+- `status` reports `idle`, `resumable` and `lastActivityAt`, so a stopped agent
+  with a live sandbox is visible instead of guessed at. `idle` comes from the
+  service's own `execution_status` and `sandbox_status`, never from a local quiet
+  timer, which cannot tell a thinking agent from a stopped one.
+- `send` waits for an idle agent to resume: `resumed` and `waitedMs` on
+  `SendResult`, and a timeout returns `ok: true, resumed: false` because the
+  service accepted the message. A refused POST is still an error.
+- `subscribe` reads the state on the heartbeat cadence once the conversation has
+  been quiet for `IDLE_AFTER_MS`, and reports it through `onState`.
+- `src/services/resume.ts`: the bounded resume wait, driven by an injected
+  `Clock`.
+- The delivery capability: `Bridge.delivery` is `midstream` (OpenHands),
+  `queued` or `none` (a slot with no verified contract), and the caller chooses
+  the policy with `send(id, text, { whenBusy: 'queue' | 'inject' | 'error' })`.
+  `queue` is the default.
+- `SendResult.delivery` says what happened (`delivered`, `queued`, `injected` or
+  `refused`), so a caller can tell the four cases apart without reading logs. An
+  `inject` a service cannot make is refused before the request, with a
+  `CapabilityError` that names the service and the alternative; it is never a
+  silent queue.
+- `src/services/delivery.ts`: the busy-policy words and the refusal in one
+  place, so every adapter inherits the rule instead of re-deciding it.
+- The router decides by intent: `intent: 'task'` (the default) queues, and
+  `intent: 'amendment'` injects while the text is at most `maxAmendmentChars`
+  (280), queueing anything longer because a long text is a new instruction.
 
 ### Changed
 
@@ -53,6 +93,20 @@ Two-way bridges, and the struct family underneath them.
 - Redaction delegates its shape pass to `@creadev.org/log` and keeps the
   agent-service shapes the component does not cover.
 - The package now has four runtime dependencies, all from the struct family.
+- A timing value that is not a number, or is out of range, is a config error
+  that names the variable; it is no longer silently clamped or ignored.
+- The CLI prints `idle: yes, resumable: yes` in the state line, reports each
+  send's delivery and how long it waited, takes `--when=queue|inject|error` on
+  `send` and `--intent=task|amendment` on `route`, and prints each heartbeat's
+  state while `follow` runs.
+- The poller takes injected `PollerTimers`, so a test proves that no timer
+  survives `close()`.
+- `docs/` is a Jekyll site on the shared freestruct lane: the shell's reference
+  pages stay, the landing sample pages are gone, and `docs/index.md` remains
+  this project's page.
+- `npm test` is `node --test test/*.test.ts` (unquoted, so the shell's
+  test-reach gate can follow the glob), `web/` and its lockfile are committed,
+  and the npm tarball no longer carries `docs/`.
 
 ### Notes
 
@@ -62,6 +116,9 @@ Two-way bridges, and the struct family underneath them.
 - Everything is verified against a mocked `fetch`. The OpenHands endpoints were
   re-checked against `https://app.all-hands.dev/openapi.json` on 2026-12-30, but
   no call was made with a real key.
+- A send to an idle agent reads the state first, so it costs one GET before the
+  POST. `BRIDGESTRUCT_<SERVICE>_RESUME_TIMEOUT_MS=0` skips the wait but keeps the
+  read.
 
 ## [0.1.0] - 2026-12-30
 

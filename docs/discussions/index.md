@@ -22,6 +22,7 @@ One row per release post, newest first by version:
 
 | Post | Version | Live |
 | --- | --- | --- |
+| [Announcing bridgestruct v0.9.0](/bridgestruct/discussions/announcing-v0.9.0/) | 0.9.0 | staged - not on npm yet |
 | [Announcing bridgestruct v0.2.0](/bridgestruct/discussions/announcing-v0.2.0/) | 0.2.0 | staged - not on npm yet |
 
 Add a row here for each release post as it ships, newest first.
