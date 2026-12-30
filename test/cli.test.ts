@@ -3,14 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { main } from '../src/cli.ts';
-import type { CliIO } from '../src/cli.ts';
-import { json, mockFetch } from './helpers.ts';
+import { main } from '../src/srv/cli.ts';
+import type { CliIO } from '../src/srv/cli.ts';
+import { createMemoryCursorStore } from '../src/services/cursor-store.ts';
+import { json, mockFetch, sleep, waitFor } from './helpers.ts';
 import type { Call } from './helpers.ts';
 
 const KEY = 'oh-cli-key-9f8e7d6c5b4a';
 const SESSION_KEY = 'session-cli-key-1a2b3c4d';
 const CONV_ID = '880023951d16497a9b91d1dc39643d7b';
+const OTHER_ID = '11112222333344445555666677778888';
 
 function tmpHome(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'bridgestruct-cli-'));
@@ -26,6 +28,7 @@ function run(argv: string[], io: Partial<CliIO> & { fetch?: typeof fetch } = {})
     homedir: tmpHome(),
     platform: 'linux',
     warn: () => {},
+    store: createMemoryCursorStore(),
     ...io,
   };
   return main(argv, full).then((code) => ({ code, out, err }));
@@ -46,19 +49,21 @@ function conversation(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 function listFetch(): typeof fetch {
-  return mockFetch(() =>
-    json({
-      items: [conversation({ session_api_key: SESSION_KEY })],
-    }),
-  ).fetch;
+  return mockFetch(() => json({ items: [conversation()] })).fetch;
 }
 
-test('services lists every adapter and says which are not implemented', async () => {
+test('services lists every adapter, its inbound path and which are not implemented', async () => {
   const { code, out } = await run(['services'], { env: {} });
   assert.equal(code, 0);
   assert.equal(out.length, 4);
-  assert.match(out[0] ?? '', /^openhands \| implemented \| configured: no \| capabilities: list, read, send, start, status$/);
-  assert.match(out[1] ?? '', /^freebuff \| not implemented yet \| configured: no \| capabilities: none$/);
+  assert.equal(
+    out[0],
+    'openhands | implemented | configured: no | capabilities: list, read, send, start, status | inbound: poll',
+  );
+  assert.equal(
+    out[1],
+    'freebuff | not implemented yet | configured: no | capabilities: none | inbound: none',
+  );
   assert.match(out[2] ?? '', /^vant \| not implemented yet/);
   assert.match(out[3] ?? '', /^kilo-cloud \| not implemented yet/);
 });
@@ -77,15 +82,20 @@ test('openhands last prints recent messages, the final answer and the state line
       return json({
         items: [
           {
+            id: 'e2',
             kind: 'ObservationEvent',
             tool_name: 'finish',
+            timestamp: '2026-12-30T20:00:02Z',
             observation: { content: [{ type: 'text', text: 'All done.' }] },
           },
           {
+            id: 'e1',
             kind: 'MessageEvent',
+            timestamp: '2026-12-30T20:00:01Z',
             llm_message: { role: 'user', content: 'Please fix the build.' },
           },
         ],
+        next_page_id: null,
       });
     }
     return json([conversation({ execution_status: 'finished' })]);
@@ -103,7 +113,9 @@ test('openhands last prints recent messages, the final answer and the state line
 
 test('openhands send posts the message and openhands start posts the repo', async () => {
   const { fetch, calls } = mockFetch((call) => {
-    if (call.url.endsWith('/api/v1/app-conversations')) return json({ id: 'new-conv', execution_status: 'running' });
+    if (call.url.endsWith('/api/v1/app-conversations')) {
+      return json({ id: 'new-conv', execution_status: 'running' });
+    }
     return json({ ok: true });
   });
 
@@ -126,7 +138,9 @@ test('openhands send posts the message and openhands start posts the repo', asyn
 });
 
 test('openhands status prints the state', async () => {
-  const { fetch } = mockFetch(() => json([conversation({ execution_status: 'finished', sandbox_status: 'stopped' })]));
+  const { fetch } = mockFetch(() =>
+    json([conversation({ execution_status: 'finished', sandbox_status: 'stopped' })]),
+  );
   const { code, out } = await run(['openhands', 'status', CONV_ID], { fetch });
   assert.equal(code, 0);
   assert.equal(out.length, 1);
@@ -168,10 +182,140 @@ test('usage errors exit 2', async () => {
   const unknownService = await run(['nope', 'list'], { fetch: listFetch() });
   assert.equal(unknownService.code, 2);
   assert.match(unknownService.err.join('\n'), /unknown service/);
+
+  const shortRoute = await run(['route', 'openhands', CONV_ID], { fetch: listFetch() });
+  assert.equal(shortRoute.code, 2);
+  assert.match(shortRoute.err.join('\n'), /route needs/);
+
+  const missingFollowId = await run(['openhands', 'follow'], { fetch: listFetch() });
+  assert.equal(missingFollowId.code, 2);
+  assert.match(missingFollowId.err.join('\n'), /follow needs a conversation id/);
 });
 
 test('--version prints the package version', async () => {
   const { code, out } = await run(['--version']);
   assert.equal(code, 0);
   assert.match(out[0] ?? '', /^\d+\.\d+\.\d+$/);
+});
+
+test('follow prints a message that arrives after the subscription starts', async () => {
+  const history: Record<string, unknown>[] = [
+    {
+      id: 'm1',
+      kind: 'MessageEvent',
+      timestamp: '2026-12-30T20:00:01Z',
+      llm_message: { role: 'assistant', content: 'old news' },
+    },
+  ];
+
+  const { fetch, calls } = mockFetch((call) => {
+    if (call.url.includes('/events?')) {
+      const id = new URL(call.url).searchParams.get('id');
+      return json(history.filter((event) => event.id === id));
+    }
+    if (call.url.includes('/events/search')) {
+      const url = new URL(call.url);
+      if (url.searchParams.get('sort_order') === 'TIMESTAMP_DESC') {
+        return json({ items: [...history].reverse(), next_page_id: null });
+      }
+      const since = url.searchParams.get('timestamp__gte') ?? '';
+      return json({
+        items: history.filter((event) => String(event.timestamp) >= since),
+        next_page_id: null,
+      });
+    }
+    return json([conversation()]);
+  });
+
+  const out: string[] = [];
+  const err: string[] = [];
+  const done = main(['openhands', 'follow', CONV_ID, '--interval=50', '--max=1'], {
+    stdout: (line) => out.push(line),
+    stderr: (line) => err.push(line),
+    env: { BRIDGESTRUCT_OPENHANDS_KEY: KEY },
+    homedir: tmpHome(),
+    platform: 'linux',
+    warn: () => {},
+    store: createMemoryCursorStore(),
+    fetch,
+  });
+
+  await waitFor(
+    () => calls.some((call: Call) => call.url.includes('sort_order=TIMESTAMP_DESC')),
+    'the baseline read',
+  );
+  history.push({
+    id: 'm2',
+    kind: 'MessageEvent',
+    timestamp: '2026-12-30T20:00:02Z',
+    llm_message: { role: 'assistant', content: 'new news' },
+  });
+
+  const code = await Promise.race([
+    done,
+    sleep(5000).then(() => {
+      throw new Error('follow did not exit after the first message');
+    }),
+  ]);
+  assert.equal(code, 0);
+  assert.deepEqual(err, []);
+  assert.deepEqual(out, ['--- assistant', 'new news']);
+});
+
+test('route --once forwards the newest agent message to the other conversation', async () => {
+  const { fetch, calls } = mockFetch((call) => {
+    if (call.url.includes('/events/search')) {
+      return json({
+        items: [
+          {
+            id: 'e2',
+            kind: 'MessageEvent',
+            timestamp: '2026-12-30T20:00:02Z',
+            llm_message: { role: 'assistant', content: 'the answer' },
+          },
+          {
+            id: 'e1',
+            kind: 'MessageEvent',
+            timestamp: '2026-12-30T20:00:01Z',
+            llm_message: { role: 'user', content: 'the question' },
+          },
+        ],
+        next_page_id: null,
+      });
+    }
+    if (call.url.includes('/send-message')) return json({ ok: true });
+    return json([conversation()]);
+  });
+
+  const { code, out, err } = await run(
+    ['route', 'openhands', CONV_ID, 'openhands', OTHER_ID, '--once'],
+    { fetch },
+  );
+
+  assert.equal(code, 0);
+  assert.deepEqual(err, []);
+  assert.deepEqual(out, [`forwarded to openhands ${OTHER_ID}: the answer`]);
+
+  const post = calls.find((call: Call) => call.url.includes('/send-message'));
+  assert.ok(post);
+  assert.ok(post.url.endsWith(`/app-conversations/${OTHER_ID}/send-message`));
+  assert.deepEqual(JSON.parse(post.body ?? 'null'), {
+    content: [{ type: 'text', text: 'the answer' }],
+  });
+});
+
+test('route --once with nothing new says so and sends nothing', async () => {
+  const { fetch, calls } = mockFetch((call) => {
+    if (call.url.includes('/events/search')) return json({ items: [], next_page_id: null });
+    return json([conversation()]);
+  });
+
+  const { code, out } = await run(
+    ['route', 'openhands', CONV_ID, 'openhands', OTHER_ID, '--once'],
+    { fetch },
+  );
+
+  assert.equal(code, 0);
+  assert.deepEqual(out, ['nothing new']);
+  assert.equal(calls.some((call: Call) => call.url.includes('/send-message')), false);
 });

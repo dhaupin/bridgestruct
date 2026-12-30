@@ -1,6 +1,7 @@
 /**
  * The bridge contract. Every adapter turns one service's API into these
- * shapes, so a consumer writes one loop and talks to every service.
+ * shapes, so a consumer writes one loop and talks to every service, in either
+ * direction.
  */
 
 export interface BridgeCapabilities {
@@ -10,6 +11,22 @@ export interface BridgeCapabilities {
   readonly start: boolean;
   readonly status: boolean;
 }
+
+export type BridgeCapability = keyof BridgeCapabilities;
+
+export const BRIDGE_CAPABILITIES: readonly BridgeCapability[] = [
+  'list',
+  'read',
+  'send',
+  'start',
+  'status',
+];
+
+/**
+ * How a service can deliver inbound messages. Only `poll` is implemented today
+ * (OpenHands); `webhook` is a declared seam with no endpoint behind it.
+ */
+export type InboundMode = 'poll' | 'webhook' | 'none';
 
 export interface ConversationSummary {
   readonly id: string;
@@ -22,10 +39,24 @@ export interface ConversationSummary {
 
 export type MessageKind = 'message' | 'action' | 'final';
 
+/**
+ * One message in the normal shape every adapter produces.
+ *
+ * `service` and `conversationId` are filled in by the adapter, so a router can
+ * carry a message across bridges without guessing where it came from. `raw` is
+ * the service's own payload, untouched, for a caller that needs a field the
+ * normal shape does not carry. `timestamp` is ISO 8601, or `''` when the
+ * service gave none.
+ */
 export interface BridgeMessage {
+  readonly service: string;
+  readonly conversationId: string;
+  readonly id: string;
   readonly role: string;
   readonly text: string;
   readonly kind: MessageKind;
+  readonly timestamp: string;
+  readonly raw: unknown;
 }
 
 export interface ConversationState {
@@ -43,9 +74,13 @@ export interface ConversationState {
 export interface ConversationRead {
   readonly id: string;
   readonly state: ConversationState;
-  /** Last messages in chronological order (oldest first). A final answer is `kind: 'final'`. */
+  /** Messages in chronological order (oldest first). A final answer is `kind: 'final'`. */
   readonly messages: readonly BridgeMessage[];
   readonly finalAnswer?: string;
+  /** Pass this as `ReadOptions.cursor` to read only what arrived after it. */
+  readonly cursor?: string;
+  /** `true` when the service has more messages beyond this page. */
+  readonly hasMore?: boolean;
 }
 
 export interface ListOptions {
@@ -54,10 +89,18 @@ export interface ListOptions {
 }
 
 export interface ReadOptions {
-  /** How many recent messages to return. Default 3. */
+  /** How many messages to return. Default 3 (newest page), 100 with a cursor. */
   readonly limit?: number;
-  /** How many events to read from the service. Default and maximum 100. */
+  /** How many events to read from the service per page. Default and maximum 100. */
   readonly eventLimit?: number;
+  /**
+   * Return only messages after this cursor: a message id, or an ISO 8601
+   * timestamp. A message id is exact; a timestamp is strictly-after and can
+   * skip a sibling with the same timestamp.
+   */
+  readonly cursor?: string;
+  /** Pages of events to walk when a cursor is given. Default 3. */
+  readonly maxPages?: number;
 }
 
 export interface StartInput {
@@ -74,20 +117,80 @@ export interface StartedConversation {
 export interface SendResult {
   readonly id: string;
   readonly ok: boolean;
+  /** The message as it was stored in the outbox and handed to the service. */
+  readonly message: BridgeMessage;
+}
+
+/**
+ * Where a subscription keeps its cursor between polls. The default is in
+ * memory; `createFileCursorStore` keeps it across runs.
+ */
+export interface MessageStore {
+  get(key: string): string | undefined | Promise<string | undefined>;
+  set(key: string, value: string): void | Promise<void>;
+}
+
+export interface SubscribeOptions {
+  /** Start after this cursor. Default: the stored cursor, else the newest message. */
+  readonly cursor?: string;
+  /** Poll interval in ms. Default 5000. */
+  readonly intervalMs?: number;
+  /** Backoff ceiling in ms. Default 60000. */
+  readonly maxIntervalMs?: number;
+  /** Multiplier applied to the interval after a failure. Default 2. */
+  readonly backoffFactor?: number;
+  /** Messages to read per poll. Default 100. */
+  readonly limit?: number;
+  readonly signal?: AbortSignal;
+  /** A failed poll: the loop backs off and keeps going. */
+  readonly onError?: (error: Error) => void;
+}
+
+export interface Subscription {
+  readonly closed: boolean;
+  /** Stop the loop, clear the pending timer and wait for the last poll to finish. */
+  close(): Promise<void>;
 }
 
 export interface Bridge {
   readonly name: string;
   readonly implemented: boolean;
   readonly capabilities: BridgeCapabilities;
+  /** How this service can deliver inbound messages today. */
+  readonly inbound: InboundMode;
   list(options?: ListOptions): Promise<ConversationSummary[]>;
   read(id: string, options?: ReadOptions): Promise<ConversationRead>;
   send(id: string, message: string): Promise<SendResult>;
   start(input: StartInput): Promise<StartedConversation>;
   status(id: string): Promise<ConversationState>;
+  /** Poll (or later, listen) for new messages on one conversation. */
+  subscribe(
+    id: string,
+    onMessage: (message: BridgeMessage) => void,
+    options?: SubscribeOptions,
+  ): Promise<Subscription>;
 }
 
-/** Context every adapter receives. Tests inject a fake fetch and a fake home. */
+/**
+ * The one place a key is handed out. A bridge declares its capabilities, and
+ * the gate releases the key only for a call it declared.
+ */
+export interface CapabilityGate {
+  keyFor(service: string, capability: BridgeCapability, declared: BridgeCapabilities): string;
+  hasKey(service: string): boolean;
+}
+
+/** What this process sent, so a router can tell a new message from its own. */
+export interface Outbox {
+  append(message: BridgeMessage): void;
+  has(messageId: string): boolean;
+  hasText(service: string, text: string): boolean;
+  list(service?: string): readonly BridgeMessage[];
+  clear(): void;
+  readonly size: number;
+}
+
+/** Context every adapter receives. Tests inject a fake fetch, home and store. */
 export interface AdapterContext {
   readonly env: NodeJS.ProcessEnv;
   readonly fetch: typeof fetch;
@@ -98,6 +201,12 @@ export interface AdapterContext {
   readonly warn: (message: string) => void;
   /** Explicit key override for a single-service context (tests, embedding). */
   readonly key?: string;
+  /** Cursor store for `subscribe`. Default: in memory. */
+  readonly store?: MessageStore;
+  /** Where `send` records what it sent. Default: one per context. */
+  readonly outbox?: Outbox;
+  /** The capability gate. Default: `createKeyGate` over this context. */
+  readonly gate?: CapabilityGate;
 }
 
 export type BridgeFactory = (context: AdapterContext) => Bridge;
@@ -139,5 +248,13 @@ export class NotFoundError extends BridgeError {
   constructor(message: string) {
     super(message, 'not_found');
     this.name = 'NotFoundError';
+  }
+}
+
+/** A call a bridge did not declare in `capabilities`, or a key held back by the gate. */
+export class CapabilityError extends BridgeError {
+  constructor(message: string) {
+    super(message, 'capability');
+    this.name = 'CapabilityError';
   }
 }

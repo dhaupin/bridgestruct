@@ -6,7 +6,7 @@
  * keys.json. To implement: replace the body with real endpoints and add tests,
  * like `src/adapters/openhands.ts`. This is the only file that should change.
  */
-import { createUnimplementedBridge } from '../unimplemented.ts';
+import { createUnimplementedBridge } from './unimplemented.ts';
 import type { AdapterContext, Bridge } from '../types.ts';
 
 export const KILO_CLOUD_NAME = 'kilo-cloud';

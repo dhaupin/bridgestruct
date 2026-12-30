@@ -1,30 +1,32 @@
 # bridgestruct
 
-> One bridge shape for coding-agent cloud services: list, read, message and start runs, without a new script for each service.
+> One bridge shape for coding-agent cloud services: list, read, message and start runs — and wire any two of them together, in either direction.
 
 [Creadev](https://creadev.org) · [site](https://bridgestruct.creadev.org) · [docs](https://docs.creadev.org/bridgestruct) · [npm](https://www.npmjs.com/package/bridgestruct) · [source](https://github.com/dhaupin/bridgestruct)
 
 [![npm](https://img.shields.io/npm/v/bridgestruct)](https://www.npmjs.com/package/bridgestruct)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-bridgestruct is a small TypeScript library and CLI. Each adapter turns one cloud coding-agent API into the same bridge shape: `list`, `read`, `send`, `start` and `status`. Fragile per-service API details live in one adapter file, so one fix helps every consumer.
+bridgestruct is a small TypeScript library and CLI. Each adapter turns one cloud coding-agent API into the same bridge shape: `list`, `read`, `send`, `start`, `status` and `subscribe`. Fragile per-service API details live in one adapter file, so one fix helps every consumer, and two services wire together through one interface.
 
 ## Status
 
-| Service | Adapter file | Status |
-| --- | --- | --- |
-| OpenHands Cloud | `src/adapters/openhands.ts` | Implemented and tested |
-| Freebuff | `src/adapters/freebuff.ts` | **Not implemented yet.** Adapter slot and config shape only. |
-| Vant | `src/adapters/vant.ts` | **Not implemented yet.** Adapter slot and config shape only. |
-| Kilo Cloud | `src/adapters/kilo-cloud.ts` | **Not implemented yet.** Adapter slot and config shape only. |
+| Service | Adapter | Inbound | Status |
+| --- | --- | --- | --- |
+| OpenHands Cloud | `src/adapters/openhands.ts` | `poll` | Implemented and tested |
+| Freebuff | `src/adapters/freebuff.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
+| Vant | `src/adapters/vant.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
+| Kilo Cloud | `src/adapters/kilo-cloud.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
 
-The three empty adapters declare no capabilities and throw `UnsupportedError`. They contain no endpoints, because no API contract has been verified for them.
+The three empty adapters declare no capabilities, so the capability gate never releases their key, and every method throws `UnsupportedError`. They contain no endpoints, because no API contract has been verified for them.
+
+Only OpenHands receives inbound messages today, and it does that by polling. No service has a webhook receiver in this version; `src/services/inbound.ts` is the seam one would plug into.
 
 ## Requirements
 
 - Node 24 or newer.
 - ESM only.
-- No runtime dependencies.
+- Four runtime dependencies, all from the struct family: `@creadev.org/api`, `@creadev.org/config`, `@creadev.org/log`, `@creadev.org/network` (plus their `@creadev.org/qos` dependency).
 
 ## Quickstart on Linux
 
@@ -58,52 +60,70 @@ bridgestruct openhands list
 bridgestruct openhands last <conversation-id>
 bridgestruct openhands send <conversation-id> "continue with the failing test"
 bridgestruct openhands start owner/repo "fix the failing test"
-bridgestruct openhands start - "answer a question without a repository"
 bridgestruct openhands status <conversation-id>
+bridgestruct openhands follow <conversation-id> --interval=5000
 ```
 
-`send` reuses the same conversation. `start` creates a new one, so use it only when you want new work.
+`send` reuses the same conversation. `start` creates a new one, so use it only when you want new work. `follow` prints messages as they arrive.
 
-For a key that survives a new shell, use the config file instead of the environment variable:
+## Two-way usage
+
+### Read after a cursor
+
+`read` can return only what arrived after a message id or an ISO timestamp, so a caller never re-reads a page it already has:
+
+```typescript
+const first = await openhands.read(id, { limit: 20 });
+// first.messages: oldest first, each with service, conversationId, id, role,
+// text, kind, timestamp and the service's own payload in `raw`
+// first.cursor: the id to resume after
+
+const next = await openhands.read(id, { cursor: first.cursor });
+```
+
+A message-id cursor is exact. A timestamp cursor is strictly-after, so it can skip a sibling that carries the same timestamp. `hasMore` says whether the service has more beyond the page.
+
+### Subscribe
+
+`subscribe` polls, remembers its cursor in an injectable store, backs off on failure and clears its timer on `close()`:
+
+```typescript
+const subscription = await openhands.subscribe(id, (message) => {
+  console.log(message.role, message.text);
+}, { intervalMs: 5000, onError: (error) => console.warn(error.message) });
+
+// later
+await subscription.close();
+```
+
+With no cursor and no stored one, the first poll records the newest message as the baseline and delivers nothing, so history is not replayed. `createFileCursorStore(path)` keeps the cursor across runs; the CLI uses one under the config directory.
+
+### Route between two services
+
+An outbox records what `send` delivered. A router forwards new messages from one bridge to another, in either direction, with a loop guard:
+
+```typescript
+import { createRouter, configuredBridges } from 'bridgestruct';
+
+const bridges = Object.fromEntries(configuredBridges().map((bridge) => [bridge.name, bridge]));
+const router = createRouter({ bridges });
+
+const sent = await router.forwardOnce({
+  from: { service: 'openhands', conversationId: 'a' },
+  to: { service: 'freebuff', conversationId: 'b' },
+});
+
+await router.start(route, { intervalMs: 5000 }); // poll and forward
+```
+
+The loop guard has three parts: only agent output is forwarded by default, a source message is forwarded once per process, and text already delivered is not delivered again. The destination does not have to be implemented yet — a slot without the `send` capability refuses the route with `CapabilityError` instead of pretending.
+
+From the CLI:
 
 ```bash
-mkdir -p ~/.config/bridgestruct
-cat > ~/.config/bridgestruct/keys.json <<'EOF'
-{
-  "openhands": "your key here"
-}
-EOF
-chmod 600 ~/.config/bridgestruct/keys.json
+bridgestruct route openhands <from-id> openhands <to-id> --once
+bridgestruct route openhands <from-id> openhands <to-id> --interval=5000
 ```
-
-The same steps work on macOS (`~/.config/bridgestruct/keys.json`) and Windows (`%APPDATA%\bridgestruct\keys.json`). On Windows, use `setx BRIDGESTRUCT_OPENHANDS_KEY "..."` for the environment variable.
-
-## Keys and config
-
-Lookup order for every service:
-
-1. **Environment variable.** The service name in upper case, prefixed with `BRIDGESTRUCT_` and suffixed with `_KEY`. Dashes become underscores.
-   - `openhands` -> `BRIDGESTRUCT_OPENHANDS_KEY`
-   - `freebuff` -> `BRIDGESTRUCT_FREEBUFF_KEY`
-   - `vant` -> `BRIDGESTRUCT_VANT_KEY`
-   - `kilo-cloud` -> `BRIDGESTRUCT_KILO_CLOUD_KEY`
-2. **Config file.** A flat JSON object that maps service name to key.
-   - Linux and macOS: `~/.config/bridgestruct/keys.json`
-   - Windows: `%APPDATA%\bridgestruct\keys.json`
-3. **OS keychain.** Not in this version. It comes later.
-
-If the config file is readable by group or other users, bridgestruct prints a warning and keeps going. Run `chmod 600` to close it. Windows has no POSIX mode check.
-
-Keys are never committed, never printed and never put in an error message:
-
-- `.gitignore` ignores `keys.json` and `.env`.
-- CLI output, HTTP errors, network errors and event text pass through redaction.
-- Redaction removes known key values, `Bearer` and `Basic` headers, `X-Session-API-Key`, token query parameters, JSON secret fields, known token prefixes (`sk-`, `ghp_`, `github_pat_`, `xoxb-`, `AKIA`, `AIza`, `glpat-`, `npm_`), JWTs, and long mixed-case random strings.
-- A 32-character lowercase hex conversation id is not a token and stays readable.
-
-Optional settings:
-
-- `BRIDGESTRUCT_OPENHANDS_BASE` overrides the OpenHands base URL. The default is `https://app.all-hands.dev`.
 
 ## CLI
 
@@ -114,23 +134,23 @@ bridgestruct <service> last <id> [count]
 bridgestruct <service> send <id> <message...>
 bridgestruct <service> start <repo|-> <message...>
 bridgestruct <service> status <id>
+bridgestruct <service> follow <id> [--interval=ms] [--from=cursor] [--max=n]
+bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms]
 bridgestruct --version
 ```
 
-`services` lists every adapter, its implementation state and whether a key is configured. Exit codes: `0` ok, `1` error, `2` usage error.
+`services` lists every adapter, its implementation state, whether a key is configured, its capabilities and its inbound path. Exit codes: `0` ok, `1` error, `2` usage error.
 
 ## Library
 
 ```typescript
 import { configuredBridges, getBridge } from 'bridgestruct';
 
-// One service by name.
 const openhands = getBridge('openhands');
 const runs = await openhands.list({ limit: 10 });
 const latest = await openhands.read(runs[0].id, { limit: 5 });
 console.log(latest.finalAnswer);
 
-// Loop over every service that has a key.
 for (const bridge of configuredBridges()) {
   if (!bridge.capabilities.list) continue; // not implemented yet
   for (const run of await bridge.list()) {
@@ -139,47 +159,84 @@ for (const bridge of configuredBridges()) {
 }
 ```
 
-Every adapter implements the same `Bridge` interface:
-
 | Method | Returns | Notes |
 | --- | --- | --- |
 | `list({ limit? })` | `ConversationSummary[]` | `id`, `title`, `status`, `repository`, `branch`, `updatedAt` |
-| `read(id, { limit?, eventLimit? })` | `ConversationRead` | Last messages in time order, plus `finalAnswer` and `state` |
-| `send(id, message)` | `SendResult` | Sends a follow-up to the same conversation |
+| `read(id, { limit?, eventLimit?, cursor?, maxPages? })` | `ConversationRead` | Messages in time order, plus `finalAnswer`, `state`, `cursor` and `hasMore` |
+| `send(id, message)` | `SendResult` | Sends a follow-up and returns the stored message |
 | `start({ repository?, message })` | `StartedConversation` | Starts a new conversation. Omit `repository` or pass `-` for none. |
 | `status(id)` | `ConversationState` | `running` is `true`, `false`, or `null` when the raw status is not known |
+| `subscribe(id, onMessage, options?)` | `Subscription` | Polls with a cursor, an interval and backoff |
 
-Each bridge also declares `implemented` and `capabilities` (`list`, `read`, `send`, `start`, `status`). Callers can check them before they call a method.
+Every message carries the same fields, whichever service produced it:
 
-### OpenHands Cloud notes
-
-The adapter was verified against `https://app.all-hands.dev/openapi.json` on 2026-12-30:
-
-| Action | Request |
+| Field | Meaning |
 | --- | --- |
-| List | `GET /api/v1/app-conversations/search?limit=N` |
-| Get one | `GET /api/v1/app-conversations?ids=<id>` (returns an array) |
-| Events | `<conversation_url>/events/search?limit=N&sort_order=TIMESTAMP_DESC` with `X-Session-API-Key` |
-| Send | `POST /api/v1/app-conversations/{conversation_id}/send-message` with `{ content: [{ type: "text", text: "..." }] }` |
-| Start | `POST /api/v1/app-conversations` with `initial_message` and optional `selected_repository` |
+| `service` | Which adapter produced it, for example `openhands` |
+| `conversationId` | The conversation it belongs to |
+| `id` | The service's message id (a stable local id when the service gave none) |
+| `role` | `user`, `assistant`, `agent`, or whatever the service calls it |
+| `text` | The message text, already redacted |
+| `kind` | `message`, `action` or `final` |
+| `timestamp` | ISO 8601, or `''` when the service gave none |
+| `raw` | The service's own payload, untouched |
 
-The plain `/{id}` path returned HTML, so the adapter always uses the `ids` form. Event reads use `limit=100` (the maximum) and read `MessageEvent` text from `llm_message.content`. The final answer is an `ObservationEvent` with `tool_name: "finish"`. The conversation record gives `conversation_url`, `session_api_key`, `execution_status`, `sandbox_status`, `title`, `selected_repository` and `selected_branch`.
+Each bridge also declares `implemented`, `capabilities` (`list`, `read`, `send`, `start`, `status`) and `inbound` (`poll`, `webhook` or `none`). Callers check them before they call a method.
+
+## Keys, config and settings
+
+Lookup order for every service:
+
+1. **Environment variable.** `BRIDGESTRUCT_` + upper-case service name, dashes as underscores, + `_KEY`.
+   - `openhands` -> `BRIDGESTRUCT_OPENHANDS_KEY`
+   - `freebuff` -> `BRIDGESTRUCT_FREEBUFF_KEY`
+   - `kilo-cloud` -> `BRIDGESTRUCT_KILO_CLOUD_KEY`
+2. **Config file.** A flat JSON object that maps service name to key.
+   - Linux and macOS: `~/.config/bridgestruct/keys.json`
+   - Windows: `%APPDATA%\bridgestruct\keys.json`
+3. **OS keychain.** Not in this version.
+
+If the config file is readable by group or other users, bridgestruct prints a warning and keeps going. Run `chmod 600` to close it.
+
+A key is released only for a capability the bridge declared: the capability gate (`src/gate.ts`) is the single place a key leaves the process, which is also the seam a broker like pipestruct would plug into.
+
+Keys are never committed, never printed and never put in an error message. CLI output, HTTP errors, network errors and event text all pass through redaction: known key values, `Bearer` and `Basic` headers, `X-Session-API-Key`, token query parameters, JSON secret fields, known token prefixes, JWTs, and long mixed-case random strings. A 32-character lowercase hex conversation id is not a token and stays readable.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `BRIDGESTRUCT_OPENHANDS_BASE` | `https://app.all-hands.dev` | OpenHands base URL |
+| `BRIDGESTRUCT_HTTP_TIMEOUT_MS` | `30000` | Per-request timeout |
+| `BRIDGESTRUCT_HTTP_RETRIES` | `0` | Retries for a GET (never for a POST) |
+| `BRIDGESTRUCT_HTTP_RETRY_DELAY_MS` | `500` | Base delay between retries |
+| `BRIDGESTRUCT_ALLOWED_HOSTS` | *(empty: any public host)* | Comma-separated host allowlist |
+| `BRIDGESTRUCT_ALLOW_PRIVATE_HOSTS` | `0` | Allow loopback and private addresses |
+| `BRIDGESTRUCT_POLL_INTERVAL_MS` | `5000` | `subscribe` interval |
+| `BRIDGESTRUCT_POLL_MAX_INTERVAL_MS` | `60000` | Backoff ceiling |
+
+A mutation is never retried by default: a 5xx on `send-message` may mean the message was stored, and a retry would send it twice.
 
 ## Add a service
 
 Adding a service takes one adapter file and one registry line:
 
-1. Create `src/adapters/<name>.ts`. Export one factory `(ctx: AdapterContext): Bridge`. Use `src/adapters/openhands.ts` as the example. Call `lookupKey('<name>', ...)` for the key; it gets `BRIDGESTRUCT_<NAME>_KEY` and the `keys.json` entry for free.
-2. Add two lines to `src/registry.ts`: the import and one entry in `REGISTRY`.
+1. Create `src/adapters/<name>.ts`. Export one factory `(ctx: AdapterContext): Bridge`. It translates payloads into the normal shapes and calls a connector; it opens no socket, reads no file and owns no timer. Use `src/adapters/openhands.ts` as the example.
+2. Add the import and one entry to `REGISTRY` in `src/registry.ts`.
 3. Add a test file with a mocked `fetch`. Real keys are never needed.
 
-The CLI (`bridgestruct <name> ...`) and `configuredBridges()` pick up the new service with no other change.
+The CLI (`bridgestruct <name> ...`), `configuredBridges()` and the router pick the new service up with no other change. If the service has its own endpoints, put them in `src/connectors/<name>.ts` so the adapter stays pure translation.
 
-The slots for `freebuff`, `vant` and `kilo-cloud` show the config shape. Each is one file under `src/adapters/` with its name, key name and a `not implemented yet` note. Replace the stub body when its API contract is verified.
+## Layout
 
-## Phone-only users
+The layers follow the struct-family law, enforced by review rather than a script in this repo:
 
-bridgestruct runs on Linux, macOS and Windows dev boxes and reads your key from that machine. If you only use a phone app and have no dev box or terminal, you cannot run it yet. A hosted bridge would fix that: a small service that holds the keys and serves the same bridge shape over HTTPS. That would be one more adapter in this repo, not a change to the core. It is not part of this version.
+```
+adapters/    translate only; no dial, no fs, no timers, no child_process
+connectors/  the only layer that dials, with the transport injected
+services/    the only layer that holds state across events (cursors, outbox, pollers, router)
+srv/         assembles services into a process; contains no domain logic
+```
+
+`src/types.ts` is the contract, `src/gate.ts` and `src/keys.ts` are configuration, and `src/registry.ts` is the composition root for the library.
 
 ## Development
 
@@ -191,7 +248,13 @@ npm test
 npm run build
 ```
 
-`npm run check` runs lint, typecheck and tests. Tests use `node:test` and a mocked `fetch`; they never need a real key. CI in `.github/workflows/ci.yml` runs the same checks on Node 24.
+`npm run check` runs lint, typecheck and tests. Tests use `node:test` and a mocked `fetch`; they never need a real key and never call the real API. CI in `.github/workflows/ci.yml` runs the same checks on Node 24.
+
+## Branch flow
+
+`staging` is the integration branch. A change is cut from `staging`, opened as a pull request into `staging`, and merged there with a merge commit when CI is green. `main` only receives promotions from `staging`.
+
+Two repository settings make that flow self-enforcing, and neither is on yet: require the `ci` check and a pull request before anything lands on `staging`, and block direct pushes to `main` so a promotion is the only way in.
 
 ## License
 
