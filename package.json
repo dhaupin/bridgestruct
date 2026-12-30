@@ -68,7 +68,7 @@
     "@eslint/js": "^9.39.0",
     "@types/node": "^24.0.0",
     "coreforge": "1.11.3",
-    "eslint": "^9.39.0",
+    "eslint": "^10.17.0",
     "packstruct": "1.2.0",
     "poststruct": "1.7.0",
     "typescript": "^5.9.0",
