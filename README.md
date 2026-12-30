@@ -66,6 +66,32 @@ bridgestruct openhands follow <conversation-id> --interval=5000
 
 `send` reuses the same conversation. `start` creates a new one, so use it only when you want new work. `follow` prints messages as they arrive.
 
+## See it run in 30 seconds
+
+No key, no network, no build step. The demo is two bridges over scripted
+transports with a router between them, so the busy rule is visible as output:
+
+```bash
+git clone https://github.com/dhaupin/bridgestruct.git
+cd bridgestruct
+npm install
+node examples/two-bridges/demo.ts
+```
+
+```
+planner -> runner (task, runner mid-turn): "run the failing test suite" -> queued for the end of the turn
+planner -> runner (amendment, runner mid-turn): "use --filter=api instead" -> injected into the running turn
+runner finished its turn
+planner -> runner (task, runner idle): "and post the summary here" -> delivered
+planner -> kilo-cloud refused before any call: kilo-cloud does not declare the "send" capability, so the route cannot use it
+runner received 3: queued "run the failing test suite", injected "use --filter=api instead", delivered "and post the summary here"
+```
+
+A task never lands in the middle of a turn it is about, a short amendment goes
+into the turn that is already running, and a slot with no contract refuses
+before anything is sent. `test/examples.test.ts` runs the same demo and holds
+those four outcomes.
+
 ## Two-way usage
 
 ### Read after a cursor
