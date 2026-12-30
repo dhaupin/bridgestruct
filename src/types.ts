@@ -28,6 +28,45 @@ export const BRIDGE_CAPABILITIES: readonly BridgeCapability[] = [
  */
 export type InboundMode = 'poll' | 'webhook' | 'none';
 
+/**
+ * How a service takes a message while a turn is already running.
+ *
+ * - `midstream`: the message lands inside the running turn and the agent sees
+ *   it now (OpenHands).
+ * - `queued`: the service holds the message until the turn ends (Freebuff, by
+ *   its documented behaviour; no contract is verified yet, so its slot declares
+ *   `none`).
+ * - `none`: the service has no verified contract, so nothing is claimed.
+ */
+export type DeliveryMode = 'midstream' | 'queued' | 'none';
+
+/**
+ * What the caller wants done when the agent is mid-turn. The caller chooses;
+ * the adapter never decides on its own.
+ *
+ * - `queue` (default): the message waits for the turn to end.
+ * - `inject`: the message goes into the running turn. A service that cannot do
+ *   that refuses, naming itself; it never queues silently.
+ * - `error`: send nothing and report the refusal, so the caller can retry later.
+ */
+export type BusyPolicy = 'inject' | 'queue' | 'error';
+
+export interface SendOptions {
+  /** What to do when the agent is mid-turn. Default `queue`. */
+  readonly whenBusy?: BusyPolicy;
+}
+
+/**
+ * What actually happened to one send, so a caller can tell the four cases apart
+ * without reading logs.
+ *
+ * - `delivered`: accepted, and the agent was not mid-turn.
+ * - `queued`: accepted, and the service will handle it when the turn ends.
+ * - `injected`: accepted into a turn that was already running.
+ * - `refused`: nothing was sent, and `reason` says why.
+ */
+export type DeliveryOutcome = 'delivered' | 'queued' | 'injected' | 'refused';
+
 export interface ConversationSummary {
   readonly id: string;
   readonly title?: string;
@@ -127,8 +166,16 @@ export interface StartedConversation {
 export interface SendResult {
   readonly id: string;
   readonly ok: boolean;
-  /** The message as it was stored in the outbox and handed to the service. */
+  /** What happened to this message. */
+  readonly delivery: DeliveryOutcome;
+  /**
+   * The message as it was stored in the outbox and handed to the service. On a
+   * refusal it is the message that would have been sent, and it is not in the
+   * outbox, because nothing was delivered.
+   */
   readonly message: BridgeMessage;
+  /** Why a refusal happened, when `delivery` is `refused`. */
+  readonly reason?: string;
   /**
    * The agent was idle and came back within the resume timeout. Absent when the
    * bridge did not wait (a live agent, or `RESUME_TIMEOUT_MS=0`).
@@ -187,9 +234,11 @@ export interface Bridge {
   readonly capabilities: BridgeCapabilities;
   /** How this service can deliver inbound messages today. */
   readonly inbound: InboundMode;
+  /** How this service takes a message while a turn is already running. */
+  readonly delivery: DeliveryMode;
   list(options?: ListOptions): Promise<ConversationSummary[]>;
   read(id: string, options?: ReadOptions): Promise<ConversationRead>;
-  send(id: string, message: string): Promise<SendResult>;
+  send(id: string, message: string, options?: SendOptions): Promise<SendResult>;
   start(input: StartInput): Promise<StartedConversation>;
   status(id: string): Promise<ConversationState>;
   /** Poll (or later, listen) for new messages on one conversation. */
@@ -291,7 +340,7 @@ export class NotFoundError extends BridgeError {
   }
 }
 
-/** A call a bridge did not declare in `capabilities`, or a key held back by the gate. */
+/** The caller asked for a delivery this service cannot make, for example `inject`. */
 export class CapabilityError extends BridgeError {
   constructor(message: string) {
     super(message, 'capability');

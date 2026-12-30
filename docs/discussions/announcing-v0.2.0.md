@@ -4,6 +4,7 @@ layout: default
 title: "Announcing bridgestruct v0.2.0"
 description: "Two-way bridges: one message shape, cursor reads, subscribe, an outbox, a router with a loop guard, and a capability gate that keeps an empty slot's key out of the process."
 version: 0.2.0
+date: 2026-12-30
 ---
 
 # Announcing bridgestruct v0.2.0

@@ -9,8 +9,11 @@ import type {
   Bridge,
   BridgeCapabilities,
   BridgeMessage,
+  BusyPolicy,
   ConversationRead,
+  DeliveryMode,
   ReadOptions,
+  SendOptions,
   SendResult,
   Subscription,
 } from '../src/types.ts';
@@ -18,7 +21,7 @@ import { waitFor } from './helpers.ts';
 
 interface MemoryBridge extends Bridge {
   readonly messages: BridgeMessage[];
-  readonly sent: { conversationId: string; text: string }[];
+  readonly sent: { conversationId: string; text: string; whenBusy?: BusyPolicy }[];
   add(message: BridgeMessage): void;
 }
 
@@ -26,6 +29,7 @@ function memoryBridge(
   name: string,
   capabilities: Partial<BridgeCapabilities> = {},
   conversationId = 'conv',
+  delivery: DeliveryMode = 'midstream',
 ): MemoryBridge {
   const caps: BridgeCapabilities = {
     list: true,
@@ -36,7 +40,7 @@ function memoryBridge(
     ...capabilities,
   };
   const messages: BridgeMessage[] = [];
-  const sent: { conversationId: string; text: string }[] = [];
+  const sent: { conversationId: string; text: string; whenBusy?: BusyPolicy }[] = [];
   const outbox = createOutbox();
 
   const bridge: MemoryBridge = {
@@ -44,6 +48,7 @@ function memoryBridge(
     implemented: true,
     capabilities: caps,
     inbound: 'none',
+    delivery,
     messages,
     sent,
     add(message) {
@@ -66,9 +71,13 @@ function memoryBridge(
         ...(last ? { cursor: last.id } : {}),
       };
     },
-    async send(id: string, text: string): Promise<SendResult> {
+    async send(id: string, text: string, options?: SendOptions): Promise<SendResult> {
       if (!caps.send) throw new CapabilityError(`${name} cannot send`);
-      sent.push({ conversationId: id, text });
+      sent.push({
+        conversationId: id,
+        text,
+        ...(options?.whenBusy ? { whenBusy: options.whenBusy } : {}),
+      });
       const stored: BridgeMessage = {
         service: name,
         conversationId: id,
@@ -80,7 +89,7 @@ function memoryBridge(
         raw: {},
       };
       outbox.append(stored);
-      return { id, ok: true, message: stored };
+      return { id, ok: true, delivery: 'delivered', message: stored };
     },
     async start() {
       return { id: conversationId };
@@ -134,7 +143,8 @@ test('a route forwards new agent messages and records the cursor', async () => {
     sent.map((entry) => entry.text),
     ['first'],
   );
-  assert.deepEqual(beta.sent, [{ conversationId: 'b1', text: 'first' }]);
+  // A task route queues, so a message never lands mid-turn.
+  assert.deepEqual(beta.sent, [{ conversationId: 'b1', text: 'first', whenBusy: 'queue' }]);
   assert.equal(store.get(routeKey(route)), 'm2');
 });
 
