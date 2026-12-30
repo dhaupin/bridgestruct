@@ -65,6 +65,14 @@ Adding a service: one adapter file plus one line in `REGISTRY`
 
 - A key leaves the process in exactly one place: `CapabilityGate.keyFor`. A
   bridge only asks for a capability it declared.
+- `idle` comes from the service's own state (`execution_status` plus
+  `sandbox_status`), never from a local quiet timer. A running agent that thinks
+  for ten minutes is not idle, and only the service can tell the difference.
+- A send to an idle agent waits for the resume; a timeout is `ok: true,
+  resumed: false`, because the service accepted the message. Only the POST can
+  fail.
+- Every wait reads an injected `Clock` (`ctx.clock`), and the poller reads
+  injected `PollerTimers`. No test may depend on real time passing.
 - A POST is never retried. A 5xx on `send-message` may mean it was stored.
 - No timer survives `Subscription.close()`.
 - Redaction runs before anything is printed, and message text is redacted when it

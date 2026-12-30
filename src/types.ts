@@ -66,6 +66,16 @@ export interface ConversationState {
   /** The raw status string from the service. */
   readonly status: string;
   readonly sandbox?: string;
+  /**
+   * The agent is stopped and the sandbox is still alive: a `send` resumes it.
+   * `false` when the agent is running, or when the sandbox is gone and nothing
+   * can be resumed.
+   */
+  readonly idle?: boolean;
+  /** The service will accept a send now and resume the agent. */
+  readonly resumable?: boolean;
+  /** The service's own idea of the newest activity, ISO 8601, when it gives one. */
+  readonly lastActivityAt?: string;
   readonly title?: string;
   readonly repository?: string;
   readonly branch?: string;
@@ -119,6 +129,13 @@ export interface SendResult {
   readonly ok: boolean;
   /** The message as it was stored in the outbox and handed to the service. */
   readonly message: BridgeMessage;
+  /**
+   * The agent was idle and came back within the resume timeout. Absent when the
+   * bridge did not wait (a live agent, or `RESUME_TIMEOUT_MS=0`).
+   */
+  readonly resumed?: boolean;
+  /** How long the wait lasted, in ms. Absent when the bridge did not wait. */
+  readonly waitedMs?: number;
 }
 
 /**
@@ -141,6 +158,18 @@ export interface SubscribeOptions {
   readonly backoffFactor?: number;
   /** Messages to read per poll. Default 100. */
   readonly limit?: number;
+  /**
+   * While nothing arrives, read the conversation state on this cadence. Default
+   * from `BRIDGESTRUCT_<SERVICE>_HEARTBEAT_MS`; `0` turns it off.
+   */
+  readonly heartbeatMs?: number;
+  /**
+   * How long the conversation must be quiet before the first heartbeat. Default
+   * from `BRIDGESTRUCT_<SERVICE>_IDLE_AFTER_MS`; `0` probes from the start.
+   */
+  readonly idleAfterMs?: number;
+  /** Each heartbeat's state, so a caller can see an agent stop without a message. */
+  readonly onState?: (state: ConversationState) => void;
   readonly signal?: AbortSignal;
   /** A failed poll: the loop backs off and keeps going. */
   readonly onError?: (error: Error) => void;
@@ -190,6 +219,15 @@ export interface Outbox {
   readonly size: number;
 }
 
+/**
+ * The clock a bridge reads. Default is the global one; a test injects its own so
+ * a resume wait or a poller runs without real time passing.
+ */
+export interface Clock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
 /** Context every adapter receives. Tests inject a fake fetch, home and store. */
 export interface AdapterContext {
   readonly env: NodeJS.ProcessEnv;
@@ -207,6 +245,8 @@ export interface AdapterContext {
   readonly outbox?: Outbox;
   /** The capability gate. Default: `createKeyGate` over this context. */
   readonly gate?: CapabilityGate;
+  /** Time. Default: `Date.now` and a real timer. */
+  readonly clock?: Clock;
 }
 
 export type BridgeFactory = (context: AdapterContext) => Bridge;

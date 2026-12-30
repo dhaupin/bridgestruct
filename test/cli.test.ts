@@ -7,6 +7,7 @@ import { main } from '../src/srv/cli.ts';
 import type { CliIO } from '../src/srv/cli.ts';
 import { createMemoryCursorStore } from '../src/services/cursor-store.ts';
 import { json, mockFetch, sleep, waitFor } from './helpers.ts';
+import type { Clock } from '../src/types.ts';
 import type { Call } from './helpers.ts';
 
 const KEY = 'oh-cli-key-9f8e7d6c5b4a';
@@ -45,6 +46,17 @@ function conversation(overrides: Record<string, unknown> = {}): Record<string, u
     selected_repository: 'dhaupin/synmergia',
     selected_branch: 'cairn',
     ...overrides,
+  };
+}
+
+/** A clock whose sleeps only move the hands. */
+function fakeClock(start = 1_700_000_000_000): Clock {
+  let now = start;
+  return {
+    now: () => now,
+    sleep: async (ms: number) => {
+      now += ms;
+    },
   };
 }
 
@@ -122,19 +134,53 @@ test('openhands send posts the message and openhands start posts the repo', asyn
   const sent = await run(['openhands', 'send', CONV_ID, 'keep', 'going'], { fetch });
   assert.equal(sent.code, 0);
   assert.deepEqual(sent.out, [`sent to ${CONV_ID}`]);
-  assert.equal(calls[0]?.method, 'POST');
-  assert.ok(calls[0]?.url.endsWith(`/api/v1/app-conversations/${CONV_ID}/send-message`));
-  assert.deepEqual(JSON.parse(calls[0]?.body ?? 'null'), {
+  assert.equal(calls[0]?.method, 'GET');
+  assert.equal(calls[1]?.method, 'POST');
+  assert.ok(calls[1]?.url.endsWith(`/api/v1/app-conversations/${CONV_ID}/send-message`));
+  assert.deepEqual(JSON.parse(calls[1]?.body ?? 'null'), {
     content: [{ type: 'text', text: 'keep going' }],
   });
 
   const started = await run(['openhands', 'start', 'owner/repo', 'do', 'work'], { fetch });
   assert.equal(started.code, 0);
   assert.deepEqual(started.out[0], 'started new-conv');
-  assert.deepEqual(JSON.parse(calls[1]?.body ?? 'null'), {
+  assert.deepEqual(JSON.parse(calls[2]?.body ?? 'null'), {
     initial_message: { content: [{ type: 'text', text: 'do work' }] },
     selected_repository: 'owner/repo',
   });
+});
+
+test('openhands status names an idle agent and says a send resumes it', async () => {
+  const { fetch } = mockFetch(() => json([conversation({ execution_status: 'finished' })]));
+
+  const { code, out } = await run(['openhands', 'status', CONV_ID], { fetch });
+  assert.equal(code, 0);
+  assert.ok(out[0]?.includes('status: finished (finished)'));
+  assert.ok(out[0]?.includes('sandbox: running'));
+  assert.ok(out[0]?.includes('idle: yes, resumable: yes'));
+});
+
+test('openhands send reports the resume it waited for', async () => {
+  let reads = 0;
+  const { fetch } = mockFetch((call: Call) => {
+    if (call.method === 'POST') return json({ ok: true });
+    reads += 1;
+    // Idle at the pre-read, still idle on the first probe, running on the second.
+    return json([conversation(reads <= 2 ? { execution_status: 'finished' } : {})]);
+  });
+
+  const { code, out } = await run(['openhands', 'send', CONV_ID, 'go', 'on'], {
+    fetch,
+    clock: fakeClock(),
+    env: {
+      BRIDGESTRUCT_OPENHANDS_KEY: KEY,
+      BRIDGESTRUCT_OPENHANDS_RESUME_TIMEOUT_MS: '180000',
+      BRIDGESTRUCT_OPENHANDS_RESUME_POLL_MS: '5000',
+    },
+  });
+
+  assert.equal(code, 0);
+  assert.deepEqual(out, [`sent to ${CONV_ID} (agent was idle, resumed after 10s)`]);
 });
 
 test('openhands status prints the state', async () => {

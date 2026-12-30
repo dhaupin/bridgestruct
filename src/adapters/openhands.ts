@@ -6,14 +6,16 @@
  * owns no timer: the connector dials, the gate releases the key, and
  * `services/subscribe.ts` runs the loop.
  */
+import { systemClock } from '../clock.ts';
 import { createHttpClient } from '../connectors/http.ts';
 import { createOpenHandsConnector } from '../connectors/openhands.ts';
 import type { OpenHandsConnector } from '../connectors/openhands.ts';
 import { asString, clampInt, contentText, isRecord } from '../json.ts';
 import { redactString } from '../redact.ts';
 import { createMemoryCursorStore } from '../services/cursor-store.ts';
-import { startPoller } from '../services/subscribe.ts';
-import { createSettings } from '../settings.ts';
+import { waitForResume } from '../services/resume.ts';
+import { startPoller, timersFromClock } from '../services/subscribe.ts';
+import { createSettings, endpointSettings } from '../settings.ts';
 import { BridgeError, NotFoundError, UsageError } from '../types.ts';
 import type {
   AdapterContext,
@@ -70,6 +72,38 @@ const FINISHED_STATUSES = new Set([
   'terminated',
 ]);
 
+/**
+ * Sandbox states that mean "the box is still there, so a send can wake the
+ * agent". Anything not in either set is unknown and never claimed as alive.
+ */
+const LIVE_SANDBOX_STATUSES = new Set([
+  'running',
+  'alive',
+  'ready',
+  'active',
+  'starting',
+  'paused',
+  'resuming',
+]);
+
+const DEAD_SANDBOX_STATUSES = new Set([
+  'stopped',
+  'terminated',
+  'missing',
+  'dead',
+  'shutdown',
+  'error',
+  'failed',
+]);
+
+export function sandboxAlive(status: string | undefined): boolean | undefined {
+  if (!status) return undefined;
+  const value = status.toLowerCase();
+  if (LIVE_SANDBOX_STATUSES.has(value)) return true;
+  if (DEAD_SANDBOX_STATUSES.has(value)) return false;
+  return undefined;
+}
+
 export function runningFromStatus(status: string): boolean | null {
   const value = status.toLowerCase();
   if (RUNNING_STATUSES.has(value)) return true;
@@ -118,23 +152,39 @@ function toSummary(item: unknown): ConversationSummary | undefined {
   return summary;
 }
 
-function toState(record: Record<string, unknown>, fallback: string): ConversationState {
+export function toState(record: Record<string, unknown>, fallback: string): ConversationState {
   const status = asString(record.execution_status) ?? asString(record.status) ?? 'unknown';
+  const running = runningFromStatus(status);
+  const sandbox = asString(record.sandbox_status);
+  const alive = sandboxAlive(sandbox);
   const state: {
     id: string;
     running: boolean | null;
     status: string;
     sandbox?: string;
+    idle?: boolean;
+    resumable?: boolean;
+    lastActivityAt?: string;
     title?: string;
     repository?: string;
     branch?: string;
   } = {
     id: asString(record.id) ?? fallback,
-    running: runningFromStatus(status),
+    running,
     status,
   };
-  const sandbox = asString(record.sandbox_status);
   if (sandbox) state.sandbox = sandbox;
+  // "Stopped, but the box is alive" is the state a caller otherwise has to
+  // guess at: the agent is not running and a send will wake it.
+  if (running === false && alive === true) {
+    state.idle = true;
+    state.resumable = true;
+  } else if (running === true || alive === false) {
+    state.idle = false;
+    state.resumable = false;
+  }
+  const updatedAt = asString(record.updated_at);
+  if (updatedAt) state.lastActivityAt = updatedAt;
   const title = asString(record.title);
   if (title) state.title = title;
   const repository = asString(record.selected_repository) ?? asString(record.repository);
@@ -247,6 +297,9 @@ export function createOpenHandsBridge(
     });
   const store = ctx.store ?? createMemoryCursorStore();
   const { gate, outbox } = ctx;
+  const clock = ctx.clock ?? systemClock;
+  const timers = timersFromClock(clock);
+  const endpoint = endpointSettings(settings, OPENHANDS_NAME);
 
   function keyFor(capability: keyof BridgeCapabilities): string {
     if (!gate) throw new BridgeError('openhands bridge has no capability gate', 'config');
@@ -384,23 +437,40 @@ export function createOpenHandsBridge(
     return readNewest(loaded, eventLimit, limit);
   }
 
+  /**
+   * A stopped agent with a live sandbox comes back when it gets a message, so
+   * the send succeeds and then waits: `resumed` says whether it came back
+   * inside the timeout. A timeout is not a failure, because the service
+   * accepted the message; only the POST can fail.
+   */
   async function send(id: string, message: string): Promise<SendResult> {
     if (!id || id.trim() === '') throw new UsageError('conversation id is required');
     if (!message || message.trim() === '') throw new UsageError('message text is required');
     const key = keyFor('send');
+    const before = toState(await connector.getConversation(key, id), id);
     await connector.sendMessage(key, id, message);
+    const now = clock.now();
     const stored: BridgeMessage = {
       service: OPENHANDS_NAME,
       conversationId: id,
-      id: fallbackId([OPENHANDS_NAME, id, String(Date.now()), message]),
+      id: fallbackId([OPENHANDS_NAME, id, String(now), message]),
       role: 'user',
       text: redactString(message, [key]),
       kind: 'message',
-      timestamp: new Date().toISOString(),
+      timestamp: new Date(now).toISOString(),
       raw: { content: [{ type: 'text', text: message }] },
     };
     outbox?.append(stored);
-    return { id, ok: true, message: stored };
+
+    if (before.idle !== true) return { id, ok: true, message: stored };
+    const outcome = await waitForResume({
+      probe: async () => toState(await connector.getConversation(key, id), id),
+      timeoutMs: endpoint.resumeTimeoutMs,
+      pollMs: endpoint.resumePollMs,
+      clock,
+    });
+    if (!outcome.waited) return { id, ok: true, message: stored };
+    return { id, ok: true, message: stored, resumed: outcome.resumed, waitedMs: outcome.waitedMs };
   }
 
   async function start(input: StartInput): Promise<StartedConversation> {
@@ -437,17 +507,28 @@ export function createOpenHandsBridge(
       if (head.cursor) await store.set(storeKey, head.cursor);
     }
 
+    const heartbeatMs = subscribeOptions?.heartbeatMs ?? endpoint.heartbeatMs;
     return startPoller({
       storeKey,
       store,
       cursor: subscribeOptions?.cursor,
-      intervalMs: subscribeOptions?.intervalMs ?? settings.int('POLL_INTERVAL_MS', 5_000, 50, 600_000),
-      maxIntervalMs:
-        subscribeOptions?.maxIntervalMs ?? settings.int('POLL_MAX_INTERVAL_MS', 60_000, 100, 3_600_000),
+      intervalMs: subscribeOptions?.intervalMs ?? endpoint.pollMs,
+      maxIntervalMs: subscribeOptions?.maxIntervalMs ?? endpoint.pollMaxMs,
       backoffFactor: subscribeOptions?.backoffFactor,
+      heartbeatMs,
+      idleAfterMs: endpoint.idleAfterMs,
       signal: subscribeOptions?.signal,
       onError: subscribeOptions?.onError,
       emit: onMessage,
+      timers,
+      ...(heartbeatMs > 0 && subscribeOptions?.onState
+        ? {
+            heartbeat: async () => {
+              const state = await status(id);
+              subscribeOptions.onState?.(state);
+            },
+          }
+        : {}),
       poll: async (cursor) => {
         const result = await read(id, {
           cursor,
