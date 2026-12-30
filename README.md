@@ -30,10 +30,17 @@ Only OpenHands receives inbound messages today, and it does that by polling. No 
 
 ## Quickstart on Linux
 
-Install the CLI from npm (after the owner publishes it):
+Install the CLI from npm:
 
 ```bash
 npm install -g bridgestruct
+bridgestruct services
+```
+
+Install the library in a project:
+
+```bash
+npm install bridgestruct
 ```
 
 Or run from a source checkout:
@@ -122,7 +129,7 @@ const subscription = await openhands.subscribe(id, (message) => {
 await subscription.close();
 ```
 
-With no cursor and no stored one, the first poll records the newest message as the baseline and delivers nothing, so history is not replayed. `createFileCursorStore(path)` keeps the cursor across runs; the CLI uses one under the config directory.
+With no cursor and no stored one, the first poll records the newest message as the baseline and delivers nothing, so history is not replayed. The cursor is kept on disk (`~/.config/bridgestruct/cursors.json` on Linux and macOS), so a restart resumes where the last process stopped instead of re-delivering its last page. `createFileCursorStore(path)` puts it somewhere else; `createMemoryCursorStore()` keeps it in memory for a test.
 
 ### Delivery while the agent is busy
 
@@ -145,7 +152,9 @@ The result says what happened, so a caller never has to read logs:
 
 `inject` on a service that cannot inject is refused before the request, and the message names the service and the alternative. It is never a silent queue, because a silent queue looks exactly like a delivered message to a caller that asked for injection. `whenBusy: 'error'` returns `ok: false` with a `reason` instead of throwing, since that is a runtime condition the caller said it wanted to handle.
 
-A router decides by intent: `intent: 'task'` (the default) queues, and `intent: 'amendment'` injects while the text is at most `maxAmendmentChars` (280), queueing anything longer because a long text is a new instruction.
+A router decides by intent: `intent: 'task'` (the default) queues, and `intent: 'amendment'` injects while the text is at most `maxAmendmentChars` (280), queueing anything longer because a long text is a new instruction. A bridge that declares it cannot inject is never asked to: the router queues instead of asking for a refusal on every pass.
+
+When a delivery fails for a reason that may pass - a rate limit, a dropped connection, a 5xx - the router parks the message instead of dropping it. The queue is a folder of one file per message (`~/.config/bridgestruct/queue/`), written to a temporary name and renamed, so the next pass - in this process or the next one - retries it in order. A message parked by one process is delivered by another after a restart; `bridgestruct route --once` exits `1` while anything is still waiting, so a script can tell "sent" from "parked".
 
 ### Idle agents, and the send that waits
 
@@ -200,15 +209,15 @@ bridgestruct route openhands <from-id> openhands <to-id> --interval=5000
 bridgestruct services
 bridgestruct <service> list [limit]
 bridgestruct <service> last <id> [count]
-bridgestruct <service> send <id> <message...>
+bridgestruct <service> send <id> <message...> [--when=queue|inject|error]
 bridgestruct <service> start <repo|-> <message...>
 bridgestruct <service> status <id>
 bridgestruct <service> follow <id> [--interval=ms] [--from=cursor] [--max=n]
-bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms]
+bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms] [--intent=task|amendment]
 bridgestruct --version
 ```
 
-`services` lists every adapter, its implementation state, whether a key is configured, its capabilities and its inbound path. Exit codes: `0` ok, `1` error, `2` usage error.
+`services` lists every adapter, its implementation state, whether a key is configured, its capabilities, its inbound path and its delivery mode. Exit codes: `0` ok, `1` error (including a delivery refused or still waiting), `2` usage error. `send` prints what happened to the message - delivered, queued for the end of the turn, injected, or refused with the reason - so a script never parses a log.
 
 ## Library
 
@@ -250,7 +259,23 @@ Every message carries the same fields, whichever service produced it:
 | `timestamp` | ISO 8601, or `''` when the service gave none |
 | `raw` | The service's own payload, untouched |
 
-Each bridge also declares `implemented`, `capabilities` (`list`, `read`, `send`, `start`, `status`) and `inbound` (`poll`, `webhook` or `none`). Callers check them before they call a method.
+Each bridge also declares `implemented`, `capabilities` (`list`, `read`, `send`, `start`, `status`), `inbound` (`poll`, `webhook` or `none`) and `delivery` (`midstream`, `queued` or `none`). Callers check them before they call a method.
+
+### When a call fails
+
+Every failure is a `BridgeError` with a `code`, and the four that a caller acts
+on have their own class, so a `catch` can switch on the class instead of reading
+a message:
+
+| Class | `code` | What happened | What to do |
+| --- | --- | --- | --- |
+| `MissingKeyError` | `missing_key` | No key for the service | Set the env var or add the entry to `keys.json`; the message names both |
+| `CapabilityError` | `capability` | The adapter never declared this call, or cannot inject | Check `capabilities` and `delivery` before the call |
+| `UnsupportedError` | `unsupported` | The adapter slot has no verified contract | Use an implemented adapter |
+| `RateLimitError` | `rate_limit` | The service answered 429 | Wait `retryAfterMs`, or let the router park the message |
+| `NotFoundError` | `not_found` | The conversation or message is gone | Check the id |
+| `UsageError` | `usage` | The CLI arguments do not parse | Fix the call |
+| `BridgeError` | `config`, `http`, `network`, `bad_url`, `host_not_allowed` | Everything else | The message says what, and carries no key |
 
 ## Keys, config and settings
 
@@ -310,6 +335,8 @@ Adding a service takes one adapter file and one registry line:
 3. Add a test file with a mocked `fetch`. Real keys are never needed.
 
 The CLI (`bridgestruct <name> ...`), `configuredBridges()` and the router pick the new service up with no other change. If the service has its own endpoints, put them in `src/connectors/<name>.ts` so the adapter stays pure translation.
+
+The same steps, with a skeleton and the two flags that decide behaviour, are on the docs page: [Adapters](https://docs.creadev.org/bridgestruct/adapters/).
 
 ## The site, the docs and the release lanes
 

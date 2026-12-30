@@ -16,6 +16,8 @@
     url: /shell-cli/
   - title: Theme
     url: /theme/
+  - title: Adapters
+    url: /adapters/
   - title: Connectors
     url: /connectors/
   - title: App integrations

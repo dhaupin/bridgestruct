@@ -20,9 +20,37 @@ capability model, and what is not built yet.
 
 ## Install
 
+The CLI:
+
 ```bash
 npm install -g bridgestruct
+bridgestruct services
 ```
+
+The library, in a project:
+
+```bash
+npm install bridgestruct
+```
+
+Then a first call, with a key in the environment:
+
+```bash
+export BRIDGESTRUCT_OPENHANDS_KEY="your key here"
+```
+
+```typescript
+import { getBridge } from 'bridgestruct';
+
+const openhands = getBridge('openhands');
+const runs = await openhands.list({ limit: 10 });
+const latest = await openhands.read(runs[0].id, { limit: 5 });
+console.log(latest.finalAnswer);
+```
+
+If that prints an answer, the install, the key and the network path are all
+working. `bridgestruct services` says which adapters have a key, which are
+implemented and what each one declares.
 
 Requires Node 24 or newer. ESM only. Runtime dependencies are the struct-family
 components `@creadev.org/api`, `@creadev.org/config`, `@creadev.org/log` and
@@ -119,8 +147,9 @@ and `limit=100`.
 poller in `src/services/subscribe.ts`, not in the adapter, because a poller
 holds state and schedules:
 
-- The cursor is persisted through a `MessageStore`. The default is in memory;
-  `createFileCursorStore(path)` writes a JSON file with mode `600`.
+- The cursor is persisted through a `MessageStore`. The default is a JSON file
+  with mode `600` in the state folder, so a restart resumes where the last
+  process stopped; `createMemoryCursorStore()` keeps it in memory for a test.
 - With no cursor and no stored one, the first poll records the newest message as
   the baseline and delivers nothing. History is not replayed.
 - A failed poll calls `onError`, multiplies the interval by the backoff factor
@@ -169,6 +198,45 @@ the destination. `forwardOnce` forwards what the read returns, which is what
 The destination does not have to be implemented. A slot without `send` refuses
 the route with `CapabilityError`, which is a clear answer rather than a silent
 drop.
+
+## State on disk
+
+Three things survive the process, all in one folder:
+`~/.config/bridgestruct/` on Linux and macOS,
+`%APPDATA%\bridgestruct\` on Windows.
+
+| Path | What | Written by |
+| --- | --- | --- |
+| `keys.json` | One key per service | You, by hand |
+| `cursors.json` | The last delivered message id per subscription and per route | `subscribe`, `route` |
+| `queue/` | One JSON file per message that could not be delivered yet | `route` |
+
+The cursor store is one instance per path, and it re-reads the file before it
+writes, so two bridges in one process do not overwrite each other's cursor. A
+queue entry is written to a temporary name and renamed into place, so a reader
+never sees half an entry; a damaged entry is reported and skipped, and the rest
+of the queue still delivers. A message parked by one process is delivered by the
+next one, which is the whole point: a restart does not drop it.
+
+The guarantee is exactly once in the tested path. A crash between "the service
+accepted it" and "the entry was removed" can deliver twice, because the bridge
+contract has no idempotency key to hand the service.
+
+## When a call fails
+
+Every failure is a `BridgeError` with a `code`, and the four a caller acts on
+have their own class, so a `catch` switches on the class instead of reading a
+message:
+
+| Class | `code` | What happened | What to do |
+| --- | --- | --- | --- |
+| `MissingKeyError` | `missing_key` | No key for the service | Set the env var or the `keys.json` entry; the message names both |
+| `CapabilityError` | `capability` | The adapter never declared this call, or cannot inject | Check `capabilities` and `delivery` first |
+| `UnsupportedError` | `unsupported` | The adapter slot has no verified contract | Use an implemented adapter |
+| `RateLimitError` | `rate_limit` | The service answered 429 | Wait `retryAfterMs`, or let the router park it |
+| `NotFoundError` | `not_found` | The conversation or message is gone | Check the id |
+| `UsageError` | `usage` | The CLI arguments do not parse | Fix the call |
+| `BridgeError` | `config`, `http`, `network`, `bad_url`, `host_not_allowed` | Everything else | The message says what, and carries no key |
 
 ## Inbound: who can push
 
@@ -334,9 +402,19 @@ The router is a caller, and it decides by intent rather than by service:
   work already running is only useful now. The bound is `maxAmendmentChars`,
   280 by default: past that the text is a new instruction, so it is queued.
 
-An amendment route into a service that cannot inject fails loudly. That route is
-misconfigured, and a router that silently degraded it would turn a configuration
-mistake into a behaviour nobody chose.
+An amendment route into a service that cannot inject is queued, not refused: the
+router asks only for what the bridge declared. A direct caller that asks for
+`inject` from such a bridge still gets the loud `CapabilityError`, because that
+call is the mistake.
+
+### What happens when a delivery fails
+
+A rate limit, a dropped connection and a 5xx are all reasons to try again later,
+so the router parks the message instead of dropping it: the cursor has already
+moved past it, and a dropped message is indistinguishable from a delivered one
+unless something keeps it. The queue is a folder of one file per message under
+the state folder, so a message parked by one process is retried by the next one
+and a restart does not lose it. See [state on disk](#state-on-disk).
 
 ## Idle agents, and the send that waits
 
@@ -433,7 +511,8 @@ One adapter file plus one registry line:
 4. Add a test file with a mocked `fetch`.
 
 The CLI, `configuredBridges()` and the router pick the service up with no other
-change.
+change. [Adapters](/bridgestruct/adapters/) carries the same steps with a skeleton and the
+two flags that decide behaviour, `capabilities` and `delivery`.
 
 ## Layout
 
@@ -483,20 +562,23 @@ The OpenHands endpoints were checked against
 `{ items, next_page_id }` page shape, and the `id` and `timestamp` fields on an
 event. That is a read of the published spec, not a call with a key.
 
-Everything else is verified against a mocked `fetch`. No test needs a real key,
-and no test calls the real API. A live smoke test (list one conversation, read
-its events, send one follow-up) is the owner's to run with a real key.
+Everything else is verified against a mocked `fetch`, and the durable queue and
+cursor are verified by two real processes: one parks a message and exits, the
+next delivers it once (`test/durable.test.ts`). No test needs a real key, and no
+test calls the real API. A live smoke test (list one conversation, read its
+events, send one follow-up) is the owner's to run with a real key.
 
 ## Not in this version
 
 - Freebuff, Vant and Kilo Cloud adapters (slots only).
 - Webhook receivers for any service.
-- A queue in front of an idle agent: `send` waits for the resume, it does not
-  hold the message across a restart.
+- A queue in front of `send`: a direct `send` waits for the resume and gives up
+  after `RESUME_TIMEOUT_MS`. Only the router parks a message it could not
+  deliver, and only for a delivery it attempted.
 - pipestruct-backed capability gate.
 - OS keychain lookup.
 - Hosted bridge for phone-only users.
-- Publishing to npm or PyPI (the owner does that).
+- A PyPI package. bridgestruct ships to npm only.
 
 ## License
 
