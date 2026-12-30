@@ -1,7 +1,8 @@
 import os from 'node:os';
 import { systemClock } from './clock.ts';
 import { createKeyGate } from './gate.ts';
-import { createMemoryCursorStore } from './services/cursor-store.ts';
+import { cursorFilePath } from './paths.ts';
+import { createFileCursorStore } from './services/cursor-store.ts';
 import { createOutbox } from './services/outbox.ts';
 import type { AdapterContext, CapabilityGate, Clock, MessageStore, Outbox } from './types.ts';
 
@@ -27,7 +28,9 @@ export function defaultContext(partial: Partial<AdapterContext> = {}): AdapterCo
     warn: partial.warn ?? defaultWarn,
     key: partial.key,
   };
-  const store: MessageStore = partial.store ?? createMemoryCursorStore();
+  // A cursor that only lives in memory re-delivers the last page after a
+  // restart, which is the one thing a poller must not do.
+  const store: MessageStore = partial.store ?? createFileCursorStore(cursorFilePath(base));
   const outbox: Outbox = partial.outbox ?? createOutbox();
   const gate: CapabilityGate = partial.gate ?? createKeyGate(base);
   const clock: Clock = partial.clock ?? systemClock;

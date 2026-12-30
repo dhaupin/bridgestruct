@@ -4,6 +4,26 @@
  * direction.
  */
 
+/**
+ * The process environment a context reads. `process.env` satisfies it, and so
+ * does a plain object, so a test or an embedder never needs Node's global types.
+ */
+export type EnvMap = Readonly<Record<string, string | undefined>>;
+
+/** `process.platform`'s values, spelled here so the public types do not need `@types/node`. */
+export type Platform =
+  | 'aix'
+  | 'android'
+  | 'darwin'
+  | 'freebsd'
+  | 'haiku'
+  | 'linux'
+  | 'openbsd'
+  | 'sunos'
+  | 'win32'
+  | 'cygwin'
+  | 'netbsd';
+
 export interface BridgeCapabilities {
   readonly list: boolean;
   readonly read: boolean;
@@ -279,10 +299,10 @@ export interface Clock {
 
 /** Context every adapter receives. Tests inject a fake fetch, home and store. */
 export interface AdapterContext {
-  readonly env: NodeJS.ProcessEnv;
+  readonly env: EnvMap;
   readonly fetch: typeof fetch;
   readonly homedir: string;
-  readonly platform: NodeJS.Platform;
+  readonly platform: Platform;
   readonly appData?: string;
   readonly configDir?: string;
   readonly warn: (message: string) => void;
@@ -337,6 +357,21 @@ export class NotFoundError extends BridgeError {
   constructor(message: string) {
     super(message, 'not_found');
     this.name = 'NotFoundError';
+  }
+}
+
+/**
+ * The service asked us to slow down. `retryAfterMs` is the wait it named, when
+ * it named one; a caller that cannot wait should park the message rather than
+ * drop it.
+ */
+export class RateLimitError extends BridgeError {
+  readonly retryAfterMs?: number;
+
+  constructor(message: string, retryAfterMs?: number) {
+    super(message, 'rate_limit', 429);
+    this.name = 'RateLimitError';
+    this.retryAfterMs = retryAfterMs;
   }
 }
 

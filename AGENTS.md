@@ -135,3 +135,28 @@ language tag, and the brand census refuses an identity literal outside
   not a live call.
 - Everything else is verified against a mocked `fetch`. Do not claim a live API
   check that was not made.
+
+## Invariants that a change must not break
+
+- **The CLI runs from an installed `bin`.** `bin` is a symlink, so the entry
+  guard resolves both `argv[1]` and `import.meta.url` with `fs.realpathSync`
+  before comparing them. A direct comparison makes every installed invocation a
+  silent no-op, and a source checkout will not show it. Verify with `npm pack`,
+  install the tarball in a temp dir, and run `node_modules/.bin/bridgestruct`.
+- **State lives on disk.** `~/.config/bridgestruct/` holds `keys.json`,
+  `cursors.json` and `queue/`. The cursor store is one instance per path and
+  re-reads before it writes; a queue entry is one file, written to a temporary
+  name and renamed. `test/durable.test.ts` proves both across real processes.
+- **A message that cannot be delivered is parked, not dropped.** The router
+  parks a refusal or a retryable failure (`isRetryableDeliveryError`) and
+  retries it first on the next pass. Do not advance a cursor past a message
+  without keeping it somewhere.
+- **A bridge is asked only for what it declared.** `busyPolicyFor` returns
+  `queue` unless the destination is `midstream`, and `assertInjectable` throws
+  before a request.
+- **The published types do not use `NodeJS.*`.** Use `EnvMap` and `Platform`
+  from `src/types.ts`; a consumer with `types: []` and `skipLibCheck: false`
+  must typecheck.
+- **`publish.yml` is rendered by `coreforge publish declare`, which writes
+  `node-version: '22'`.** The lane is pinned to 24 (the declared floor); re-apply
+  that line after a re-declare.
