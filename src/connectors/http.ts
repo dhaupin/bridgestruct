@@ -16,7 +16,7 @@ import { parseRetryAfter } from '@creadev.org/api';
 import { withRetry } from '@creadev.org/qos/retry';
 import { isDomainAllowed, isPrivateAddress, setAllowedDomains } from '@creadev.org/network';
 import { redactString } from '../redact.ts';
-import { BridgeError } from '../types.ts';
+import { BridgeError, RateLimitError } from '../types.ts';
 
 export interface HttpClientOptions {
   readonly fetch: typeof fetch;
@@ -149,11 +149,11 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
       });
     } catch (err) {
       if (err instanceof RetryableStatus) {
-        throw new BridgeError(
-          `${request.method} ${redactString(request.url, secrets)} returned ${err.status}${err.snippet ? `: ${err.snippet}` : ''}`,
-          'http',
-          err.status,
-        );
+        const message = `${request.method} ${redactString(request.url, secrets)} returned ${err.status}${err.snippet ? `: ${err.snippet}` : ''}`;
+        // A rate limit is its own outcome: a caller can park the message and
+        // wait, which it cannot do with a bare "http" failure.
+        if (err.status === 429) throw new RateLimitError(message, err.retryAfterMs ?? undefined);
+        throw new BridgeError(message, 'http', err.status);
       }
       throw err;
     }

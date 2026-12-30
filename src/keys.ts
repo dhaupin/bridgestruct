@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BridgeError } from './types.ts';
+import type { EnvMap, Platform } from './types.ts';
 
 /** `openhands` -> `BRIDGESTRUCT_OPENHANDS_KEY`, `kilo-cloud` -> `BRIDGESTRUCT_KILO_CLOUD_KEY`. */
 export function envVarFor(service: string): string {
@@ -8,9 +9,9 @@ export function envVarFor(service: string): string {
 }
 
 export interface KeyLookupOptions {
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env?: EnvMap;
   readonly homedir?: string;
-  readonly platform?: NodeJS.Platform;
+  readonly platform?: Platform;
   readonly appData?: string;
   /** Override the config folder itself. The file is always `keys.json` inside it. */
   readonly configDir?: string;

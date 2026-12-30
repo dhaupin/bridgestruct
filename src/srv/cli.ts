@@ -4,19 +4,23 @@
  * commands (`follow`, `route`). Domain logic stays out of this file.
  */
 import fs from 'node:fs';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { defaultContext } from '../context.ts';
-import { configFilePath, lookupKey } from '../keys.ts';
+import { lookupKey } from '../keys.ts';
 import { redactError, redactString } from '../redact.ts';
 import { getBridge, isBridgeConfigured, listBridgeNames } from '../registry.ts';
+import { cursorFilePath, queueDirPath } from '../paths.ts';
 import { createFileCursorStore } from '../services/cursor-store.ts';
+import { createFileQueue } from '../services/queue-store.ts';
+import type { DeliveryQueue } from '../services/queue-store.ts';
 import { createRouter } from '../services/router.ts';
 import type { RouteIntent } from '../services/router.ts';
 import { BridgeError, UsageError } from '../types.ts';
 import type {
   AdapterContext,
   Bridge,
+  EnvMap,
+  Platform,
   BusyPolicy,
   Clock,
   DeliveryOutcome,
@@ -29,15 +33,17 @@ import type {
 export interface CliIO {
   readonly stdout?: (text: string) => void;
   readonly stderr?: (text: string) => void;
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env?: EnvMap;
   readonly fetch?: typeof fetch;
   readonly homedir?: string;
-  readonly platform?: NodeJS.Platform;
+  readonly platform?: Platform;
   readonly appData?: string;
   readonly configDir?: string;
   readonly warn?: (message: string) => void;
   readonly key?: string;
   readonly store?: MessageStore;
+  /** Where a route parks a message it cannot deliver yet. Default: the state folder. */
+  readonly queue?: DeliveryQueue;
   /** Time. Default: the system clock; a test injects one so a resume wait is instant. */
   readonly clock?: Clock;
 }
@@ -198,9 +204,12 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
     configDir: io.configDir,
   };
 
-  const store =
-    io.store ??
-    createFileCursorStore(path.join(path.dirname(configFilePath(keyOptions)), 'cursors.json'));
+  const store = io.store ?? createFileCursorStore(cursorFilePath(keyOptions));
+  const queue =
+    io.queue ??
+    createFileQueue(queueDirPath(keyOptions), {
+      onBadEntry: (file, reason) => warnOnce(`${file} is not a readable queued message (${reason}); skipped`),
+    });
 
   const ctx: AdapterContext = defaultContext({
     env: io.env ?? process.env,
@@ -264,12 +273,18 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
         intent: (intentFlag ?? 'task') as RouteIntent,
       };
       const intervalMs = flagInt(flags, 'interval', 5000, 50, 600_000);
-      const router = createRouter({ bridges, store, outbox: ctx.outbox, intervalMs });
+      const router = createRouter({ bridges, store, outbox: ctx.outbox, intervalMs, queue });
 
       if (flags.has('once')) {
         const sent = await router.forwardOnce(route);
         if (sent.length === 0) out('nothing new');
         for (const message of sent) out(`forwarded to ${toService} ${toId}: ${message.text}`);
+        const waiting = router.pending(route);
+        const first = waiting[0];
+        if (first) {
+          out(`waiting to deliver: ${waiting.length} (${first.lastError ?? 'no reason given'})`);
+          return 1;
+        }
         return 0;
       }
 
@@ -282,7 +297,11 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
           signal: controller.signal,
           onError: (error) => stderr(`forward failed: ${redactString(error.message, secrets)}`),
         });
-        out(`routing ${fromService}:${fromId} -> ${toService}:${toId} every ${intervalMs}ms`);
+        const waiting = router.pending(route).length;
+        out(
+          `routing ${fromService}:${fromId} -> ${toService}:${toId} every ${intervalMs}ms` +
+            (waiting > 0 ? ` | waiting to deliver: ${waiting}` : ''),
+        );
         await waitForAbort(controller.signal);
       } finally {
         process.off('SIGINT', onSigint);
@@ -434,8 +453,27 @@ function secretsFor(service: string, ctx: AdapterContext): string[] {
   return secrets;
 }
 
-const invokedPath = process.argv[1];
-if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+/**
+ * True when this file is the process entry. An installed `bin` is a symlink
+ * (`node_modules/.bin/bridgestruct`), so `argv[1]` is that link while
+ * `import.meta.url` is the real file: comparing them directly makes the CLI a
+ * silent no-op for every installed user, so both sides are resolved first.
+ */
+function isEntryPoint(invoked: string | undefined): boolean {
+  if (!invoked) return false;
+  try {
+    return fs.realpathSync(invoked) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint(process.argv[1])) {
+  // A closed pipe (`bridgestruct services | head`) is the reader's choice, not a crash.
+  process.stdout.on('error', (err: Error & { code?: string }) => {
+    if (err.code === 'EPIPE') process.exit(0);
+    throw err;
+  });
   main(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
   });
