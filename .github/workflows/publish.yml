@@ -89,6 +89,8 @@ jobs:
         with:
           # The floor the package declares (`engines.node`), because publishing
           # from a version the package refuses to run on proves nothing.
+          # `coreforge publish declare` renders this file with '22': re-apply
+          # this line after a re-declare.
           node-version: '24'
 
       - name: npm floor for trusted publishing (11.5.1+)

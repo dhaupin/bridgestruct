@@ -7,6 +7,42 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- The installed CLI runs. The entry guard compared `argv[1]` with
+  `import.meta.url`, and an installed `bin` is a symlink, so every installed
+  invocation was a silent no-op with exit `0`. Both sides are resolved first,
+  and a closed stdout pipe ends the process instead of throwing `EPIPE`.
+- The publish lane runs Node 24, the floor `engines.node` declares, instead of
+  22.
+
+### Added
+
+- A delivery queue that survives the process: a message the router could not
+  deliver (a refusal, a rate limit, a dropped connection, a 5xx) is parked as
+  one JSON file per message and retried in order by the next pass, in this
+  process or the next one. `createFileQueue(dir)` and `createMemoryQueue()`.
+- `RateLimitError` (code `rate_limit`, `retryAfterMs`) for a 429, and
+  `isRetryableDeliveryError` as the one rule for "try again later".
+- The default cursor store is a file (`createFileCursorStore`), one instance per
+  path, so a restart resumes instead of re-delivering, and two bridges cannot
+  overwrite each other's cursor.
+- `examples/two-bridges/demo.ts`: two bridges, one router, no key and no network.
+- `docs/adapters.md`: what ships, the two flags that decide behaviour, and the
+  four steps to add a service.
+- Exported `SendOptions`, `BusyPolicy`, `DeliveryMode`, `DeliveryOutcome`,
+  `RouteIntent`, `busyPolicyFor`, `EnvMap`, `Platform`, `stateDir`,
+  `cursorFilePath` and `queueDirPath`.
+
+### Changed
+
+- The published declarations no longer reference `NodeJS.ProcessEnv` or
+  `NodeJS.Platform`, so a consumer without `@types/node` can typecheck.
+- The router queues an amendment for a bridge that cannot inject instead of
+  asking for a refusal on every pass.
+- `route --once` exits `1` while a message is still waiting to be delivered.
+
+
 ## [0.9.0] - 2026-12-30
 
 Everything since 0.1.0, in one cut. 0.2.0 was staged on `main` but never
