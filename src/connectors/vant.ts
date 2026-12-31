@@ -276,7 +276,12 @@ export function createInProcessVant(options: InProcessOptions = {}): VantInProce
     },
 
     async listLanes(path: LanePath): Promise<readonly Lane[]> {
-      const tree = await this.laneTree();
+      const vant = need('canRead');
+      const tree = await buildLaneTree(vant);
+      const live = new Map<string, string>();
+      for (const agent of await vant.agents.list()) {
+        if (agent.state) live.set(agent.id, agent.state);
+      }
       const scope = path.team ?? path.dept ?? path.org;
       const inScope = (id: string): boolean => {
         let current: string | undefined = id;
@@ -286,7 +291,9 @@ export function createInProcessVant(options: InProcessOptions = {}): VantInProce
         }
         return false;
       };
-      return tree.lanes.filter((lane) => lane.kind === 'agent' && inScope(lane.id));
+      return tree.lanes
+        .filter((lane) => lane.kind === 'agent' && inScope(lane.id))
+        .map((lane) => ({ ...lane, state: live.get(lane.id) }));
     },
 
     async readMemory(name: string): Promise<VantMemoryRead> {

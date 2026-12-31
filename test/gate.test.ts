@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { createKeyGate } from '../src/gate.ts';
 import { getBridge } from '../src/registry.ts';
-import { CapabilityError, MissingKeyError, UnsupportedError } from '../src/types.ts';
+import { CapabilityError, MissingKeyError, UnsupportedError, UsageError } from '../src/types.ts';
 import type { BridgeCapabilities, CapabilityGate } from '../src/types.ts';
 
 const KEY = 'oh-gate-key-9f8e7d6c5b4a';
@@ -93,8 +93,8 @@ test('an empty adapter slot never asks the gate for its key', async () => {
     },
   };
 
-  const bridge = getBridge('vant', {
-    env: { BRIDGESTRUCT_VANT_KEY: KEY },
+  const bridge = getBridge('kilo-cloud', {
+    env: { BRIDGESTRUCT_KILO_CLOUD_KEY: KEY },
     homedir: tmpHome(),
     warn: () => {},
     gate: spy,
@@ -102,6 +102,31 @@ test('an empty adapter slot never asks the gate for its key', async () => {
 
   await assert.rejects(() => bridge.send('conv', 'hello'), UnsupportedError);
   await assert.rejects(() => bridge.read('conv'), UnsupportedError);
+  assert.equal(asked, 0);
+});
+
+test('in-process Vant never asks the gate for a key: its sandbox is the authority', async () => {
+  let asked = 0;
+  const spy: CapabilityGate = {
+    keyFor() {
+      asked += 1;
+      return KEY;
+    },
+    hasKey() {
+      return true;
+    },
+  };
+
+  const bridge = getBridge('vant', {
+    env: { BRIDGESTRUCT_VANT_KEY: KEY },
+    homedir: tmpHome(),
+    warn: () => {},
+    gate: spy,
+  });
+
+  // No lane is configured, so the refusal is a usage error - and no key was
+  // ever requested, because a call inside Vant is authorised by its sandbox.
+  await assert.rejects(() => bridge.list(), UsageError);
   assert.equal(asked, 0);
 });
 

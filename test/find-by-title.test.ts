@@ -105,7 +105,7 @@ test('the native launch refuses, and says which API it would need', async () => 
 test('the empty slots declare none, so nothing is invented for them', async () => {
   const { getBridge } = await import('../src/registry.ts');
   const { fetch } = mockFetch(() => json({}));
-  for (const name of ['freebuff', 'vant', 'kilo-cloud']) {
+  for (const name of ['freebuff', 'kilo-cloud']) {
     const bridge = getBridge(name, context(fetch));
     assert.equal(bridge.subagents, 'none', name);
     assert.equal(bridge.launchChild, undefined, name);

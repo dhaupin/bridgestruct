@@ -35,6 +35,11 @@ export interface Lane {
   readonly chain?: readonly string[];
   /** A role's own permissions, exactly as Vant stores them. */
   readonly permissions?: readonly string[];
+  /**
+   * An agent lane's live state, when the connector could read it without a
+   * call per lane. The orgchart does not carry it; the runtime does.
+   */
+  readonly state?: string;
 }
 
 export interface LaneTree {
