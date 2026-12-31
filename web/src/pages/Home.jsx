@@ -67,12 +67,13 @@ export default function Home() {
 
       <section className="section">
         <div className="wrap">
-          <p className="eyebrow">or a full enterprise</p>
-          <h2>The same call, with the org in front of it</h2>
+          <p className="eyebrow">or the whole enterprise</p>
+          <h2>The same shape, from one request to a fleet</h2>
           <p className="lede">
-            Lanes are Vant&apos;s own orgchart: org, dept, team, role and agent, with a role chain
-            that grants and a check that denies by default. A traveller has one owner and one
-            holder at a time, and a hop past its step or byte ceiling refuses before it moves.
+            One call needs no org at all: a bridge and a key send without a tree, a policy or a
+            lane. Put the org in front of the same call and it carries org, dept, team, role and
+            agent - a role chain that grants, a check that denies by default, one owner and one
+            holder at a time - and a hop past its step or byte ceiling refuses before it moves.
             Budgets, audit and hitl are the policy engine&apos;s layer and are not in this cut.
           </p>
           <div className="cta-row">
@@ -85,13 +86,20 @@ export default function Home() {
       <section className="section">
         <div className="wrap">
           <p className="eyebrow">a plan first</p>
-          <h2>Every action answers before it acts</h2>
+          <h2>Every action can be planned, and the dry run reaches the gate</h2>
           <p className="lede">
-            The target is a plan that changes nothing and a commit that does, with the same code
-            running both so a dry run cannot lie. That is decided and not built yet. What 1.0.0
-            does have is the same idea at every checkpoint: a capability the adapter does not
-            declare refuses before a key is read, the gate refuses before a key is released, and
-            a lane policy refuses before the send.
+            A plan changes nothing and a commit does, and one function runs both checkpoints in
+            the same order, so a dry run cannot lie about what the real call does.{' '}
+            <code>plan(action)</code> answers with the verdict, every checkpoint, the estimate and
+            the cost, and <code>run(action, {'{'} dryRun: true {'}'})</code> plans again from the
+            same action rather than replaying a stale one. The dry run reaches the gate: the key
+            checkpoint asks for a verdict and never for a key, so a refusal is the same refusal the
+            commit would get.
+          </p>
+          <p className="lede">
+            What a plan cannot know is named rather than guessed: whether an agent is mid-turn is
+            the service&apos;s answer at send time, and a provider may refuse at send time for a
+            reason no local check can see.
           </p>
         </div>
       </section>
@@ -105,7 +113,19 @@ export default function Home() {
             squash and pace, with packs where the strictest wins and refusals that are registered
             codes. That is pipestruct, and this library does not build a second one: it ships the
             seam, <code>CapabilityGate</code>, and keeps the engine a peer. Vant supplies the
-            packet and the org shape. Neither is required to run: a key and one call are enough.
+            packet and the org shape, and a traveller is Vant&apos;s own object - a call carries a
+            permission and an object, <code>tr/1</code> picks the frozen row of caps, and the lane
+            chain decides the permission. Neither peer is required to run: a key and one call are
+            enough.
+          </p>
+          <p className="lede">
+            The auth story is pipestruct&apos;s too:{' '}
+            <a href="https://docs.creadev.org/pipestruct/reference/auth-refresh">
+              auth refresh and the levers
+            </a>{' '}
+            answers whether a refresh and a reacquisition can be paced without a second limiter in
+            the bridge - a refresh throttle is a subject budget, one refresh at a time is an
+            in-flight cap, and a credential that cannot be refreshed is a refusal, not a deferral.
           </p>
         </div>
       </section>
@@ -122,6 +142,27 @@ export default function Home() {
           </p>
           <div className="cta-row">
             <a className="btn btn-ghost" href={docs('/vant-integration/')}>Vant integration</a>
+          </div>
+        </div>
+      </section>
+
+      <section className="section">
+        <div className="wrap">
+          <p className="eyebrow">the honest part</p>
+          <h2>1.0.1 is the build to use</h2>
+          <p className="lede">
+            1.0.0 is what npm serves today, and its CLI runs. Its tarball carries two defects the
+            publish ladder refuses, though: 38 source maps, and an <code>exports</code> map with no
+            <code>require</code> condition, so <code>require(&apos;bridgestruct&apos;)</code> fails
+            against it. A published version is immutable, so 1.0.0 could not be re-verified or
+            re-cut. The fix is <a href="https://github.com/dhaupin/bridgestruct/pull/39">#39</a> -
+            no maps, and a <code>require</code> condition beside <code>import</code> - and it lands
+            in 1.0.1.
+          </p>
+          <div className="cta-row">
+            <a className="btn btn-ghost" href={docs('/#the-build-to-use')}>
+              What is verified, and what is not
+            </a>
           </div>
         </div>
       </section>
