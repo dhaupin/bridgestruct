@@ -13,6 +13,16 @@ export {
   createInProcessVant,
   loadVantModules,
 } from './connectors/vant.ts';
+export { createVantHttp } from './connectors/vant-http.ts';
+export type { VantHttp, VantHttpOptions, VantToolCall } from './connectors/vant-http.ts';
+export { createVantDoor } from './srv/vant.ts';
+export type {
+  DoorAuth,
+  DoorRequest,
+  DoorResponse,
+  SessionPayload,
+  VantDoorOptions,
+} from './srv/vant.ts';
 export type {
   VantAgentsPort,
   VantAssignment,
