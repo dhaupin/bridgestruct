@@ -74,19 +74,51 @@ and `send` work with no tree, no policy and no lane.
 
 ## A plan before every action
 
-The target is that every action which changes something takes `dryRun: true`, answers
-with the full plan and changes nothing, and only runs when the caller commits; the
-plan and the executor are one implementation, so a dry run cannot lie about what the
-real call does. That is decided and written down in
-`labs/prd-bridgestruct-part2.md` (section 20), and it is **not in the tree yet** -
-there is no `dryRun` option and no `--dry-run` flag in 1.0.0.
+Every action that changes something is planned first and committed second, and both
+paths run the same checkpoints in the same order from the same function. A dry run
+cannot lie about what the real call does, because there is no second implementation to
+drift.
 
-What 1.0.0 does have is the same idea at the checkpoints: every action is refused
-before it happens rather than after. A capability the adapter does not declare refuses
-before a key is read, the gate refuses before a key is released, a traveller past its
-bounds refuses before the hop, a lane policy refuses before the send, and `poolAdmits`
-answers with every missing layer in one refusal instead of sending and failing. The
-plan/commit pair is the round that turns those checkpoints into one returned plan.
+```ts
+const actions = createActions({ bridge, gate, ledger: createFileLedger(receiptFilePath()) });
+
+const plan = actions.plan({ kind: 'send', service: 'openhands', conversationId, message });
+// plan.verdict   'pass' | 'refuse'
+// plan.refusal   { code, checkpoint, reason, cause? } - a code from PLAN_REFUSALS
+// plan.checkpoints  every layer, in order, with its own words
+// plan.estimate  { steps, bytes, messages, opensConversation, changes }
+// plan.cost      { unit, estimated, limit, spent, remaining, verdict }
+// plan.grant     { capability, verdict, source, envVar } - never the key
+
+const run = await actions.run(action, { dryRun: true });   // the same thing, by another door
+const done = await actions.run(action);                    // commits, and leaves a receipt
+```
+
+The checkpoints are `input`, `service`, `capability`, `grant`, `traveller`, `lease`,
+`lane`, `pool`, `budget`. A refusal stops the walk and names one code from the closed
+registry in `PLAN_REFUSALS`, with the code of the layer below kept in `cause`.
+
+A plan touches nothing: no request, no file, no ledger row, no lock. It asks the gate
+for a *verdict* (`planFor`) and never for a key, so a broker-backed gate can plan a
+call it would refuse. `run()` plans again from the action rather than accepting a plan
+as an argument, so a stale plan cannot be replayed as a token after the world moved.
+
+What a plan cannot know is named, not guessed: whether the agent is mid-turn is the
+service's answer at send time, and a provider may refuse at send time for a reason no
+local check can see. `plan.would` and `plan.estimate` say what it would do; the commit
+says what it did.
+
+The actions that spend are planned: `send`, `start` and `delegate`. `cancel` has no
+plan, because there is no id to plan against until the child exists - it is a method
+on the handle you already hold.
+
+A commit leaves a receipt - `outcome` (`sent`, `started`, `delegated`, `refused`, `failed`,
+`cancelled`), the delivery, the traveller, the layers that admitted it, and never a
+key. `createFileLedger` appends one JSON line per attempt to `receipts.jsonl` beside
+`keys.json`. The same action twice is one commit: the second call finds the completed
+row, sends nothing, and returns the original result. A failure is not a completed row,
+so a retry is allowed - and a crash between the provider call and the append can still
+send twice, which the ledger records rather than hides.
 
 ## The policy engine is pipestruct
 
@@ -651,6 +683,7 @@ bridgestruct openhands list [limit]
 bridgestruct openhands last <id> [count]
 bridgestruct openhands send <id> <message...> [--when=queue|inject|error]
 bridgestruct openhands start <repo|-> <message...>
+bridgestruct openhands delegate <task...> [--title=x] [--repo=owner/name] [--policy=native|pool|auto]
 bridgestruct openhands status <id>
 bridgestruct openhands follow <id> [--interval=ms] [--from=cursor] [--max=n]
 bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms] [--intent=task|amendment]
@@ -658,7 +691,8 @@ bridgestruct --version
 ```
 
 `send` adds a follow-up to the same conversation. `start` creates a new one, so
-it is for new work only. `last` prints the most recent messages and the final
+it is for new work only. `delegate` runs a task in a child conversation, natively
+or in the pool (see [Delegating work](/bridgestruct/delegate/)). `last` prints the most recent messages and the final
 answer, then the state line. `follow` prints messages as they arrive until
 Ctrl-C or `--max`, and prints the state line when a heartbeat reports one.
 
@@ -680,7 +714,27 @@ sent to 880023951d16497a9b91d1dc39643d7b (delivered, agent was idle, resumed aft
 `route` forwards between two services; `--once` runs a single pass and exits,
 which is what a test or a cron job wants.
 
-Exit codes: `0` ok, `1` error, `2` usage error.
+Every command takes `--dry-run`, which prints the plan as JSON and changes nothing -
+no request, no file, no ledger row. `send` and `start` also take `--budget=<steps>`
+and `--spent=<steps>`, so a caller can be told before it acts that the next hop would
+pass its ceiling:
+
+```bash
+bridgestruct openhands send 880023951d16497a9b91d1dc39643d7b "run the tests" --dry-run
+bridgestruct openhands send 880023951d16497a9b91d1dc39643d7b "run the tests" --dry-run --budget=5 --spent=5
+# { "verdict": "refuse", "refusal": { "code": "E_BUDGET", "checkpoint": "budget", ... }, ... }
+```
+
+A flag a command does not take is a usage error, so a mistyped `--dryrun` cannot
+commit the send it was meant to hold back. `--dry-run=yes` is a usage error too: the
+switch takes no value.
+
+A committed `send` or `start` appends a receipt to `receipts.jsonl` next to
+`keys.json`, and sending the same words to the same conversation twice sends once:
+the second call prints `already sent as <id>: nothing was sent again`.
+
+Exit codes: `0` ok or planned clean, `1` failed, `2` usage error, `3` refused -
+nothing was sent.
 
 The CLI keeps subscription and route cursors in `cursors.json` next to
 `keys.json`, so a restart resumes instead of replaying.

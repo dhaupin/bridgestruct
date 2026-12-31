@@ -51,5 +51,35 @@ export function createKeyGate(options: KeyGateOptions): CapabilityGate {
         return true;
       }
     },
+    /**
+     * The verdict a dry run reads. It names the source and the env var, never
+     * the key, and a broken config file is a refusal here rather than a throw:
+     * a plan reports, it does not crash.
+     */
+    planFor(service, capability, declared) {
+      if (!declared[capability]) {
+        return {
+          ok: false,
+          reason: `${service} does not declare the "${capability}" capability, so its key is not released for it`,
+        };
+      }
+      if (typeof options.key === 'string' && options.key.trim() !== '') {
+        return { ok: true, source: 'override' };
+      }
+      try {
+        const found = lookupKey(service, lookup);
+        if (found) return { ok: true, source: found.source };
+      } catch (error) {
+        return {
+          ok: false,
+          reason: error instanceof Error ? error.message : `the key config for ${service} could not be read`,
+        };
+      }
+      return {
+        ok: false,
+        envVar: envVarFor(service),
+        reason: `no key for ${service}: set ${envVarFor(service)} or add "${service}" to ${configFilePath(lookup)}`,
+      };
+    },
   };
 }

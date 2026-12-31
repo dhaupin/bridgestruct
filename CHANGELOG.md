@@ -7,6 +7,47 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `createActions({ bridge, gate, ledger })`: every action that changes something is
+  planned first and committed second, and both paths run the same checkpoints in the
+  same order from one function, so a dry run cannot drift from the real call.
+  `plan(action)` returns the verdict, the checkpoints, the estimate and the cost;
+  `run(action, { dryRun })` plans again and commits.
+- `PLAN_REFUSALS`, the closed registry of plan refusals (`E_PLAN_INPUT`,
+  `E_SERVICE_UNIMPLEMENTED`, `E_CAPABILITY`, `E_KEY`, `E_TRAVELLER`, `E_LEASE`,
+  `E_LANE`, `E_POOL`, `E_BUDGET`, `E_BUDGET_INVALID`, `E_ABORTED`), with the code of
+  the layer below kept in `cause`.
+- `CapabilityGate.planFor` (optional): the verdict a plan reads, so a plan never asks
+  for a key. `createKeyGate` implements it and names the env var a refusal needs.
+- Receipts: a commit records its `outcome`, delivery, traveller, grant and result, and
+  `createFileLedger` appends one JSON line per attempt to `receipts.jsonl` beside
+  `keys.json`. The same action twice is one commit; a failure stays retryable.
+- `--dry-run` on every CLI command, `--budget=<steps>` and `--spent=<steps>` on `send`
+  and `start`, and exit code `3` for a refusal. `receiptFilePath`, `actionKey`,
+  `estimateOf` and `utf8Bytes` are exported.
+
+- A delegation is planned like a send: `{ kind: 'delegate', task, title, policy }` answers
+  with the path it would take (`native` or `pool`, and whether `auto` may fall back),
+  the child it would make or reuse, the `lane:spawn` permission and the budget, before
+  a sandbox exists. A committed delegation leaves a `delegated` receipt with the child
+  id and the path that ran, and is recorded but not replayed - the pool decides by
+  title whether a second run reuses the child. `E_SUBAGENTS` joins the registry.
+- `bridgestruct <service> delegate <task...>` with `--title`, `--repo`, `--isolation`,
+  `--policy`, `--budget`, `--spent` and `--dry-run`.
+
+### Changed
+
+- The CLI `send` and `start` commit through the planner, so a refusal is a plan
+  verdict with a registered code rather than an exception halfway through a call.
+- A flag a command does not take is a usage error: a mistyped `--dryrun` no longer
+  commits the send it was meant to hold back. `--dry-run=yes` is a usage error too.
+
+### Fixed
+
+- A plan of a packet past its bounds no longer throws out of the planner: the
+  traveller block is computed once, inside the checkpoint that grades it.
+
 ## [1.0.0] - 2026-12-31
 
 The first cut whose CLI runs, and the cut that names the family it belongs to:

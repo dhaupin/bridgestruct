@@ -13,6 +13,11 @@ export function cursorFilePath(options: KeyLookupOptions = {}): string {
   return path.join(stateDir(options), 'cursors.json');
 }
 
+/** Where a commit leaves its receipt: one JSON line per attempt. */
+export function receiptFilePath(options: KeyLookupOptions = {}): string {
+  return path.join(stateDir(options), 'receipts.jsonl');
+}
+
 export function queueDirPath(options: KeyLookupOptions = {}): string {
   return path.join(stateDir(options), 'queue');
 }

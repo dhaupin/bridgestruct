@@ -283,12 +283,26 @@ export interface Bridge {
 }
 
 /**
+ * What a gate would answer, without handing the key over. A dry run asks this
+ * and never `keyFor`, so a broker-backed gate can plan a call it would refuse.
+ */
+export interface GateVerdict {
+  readonly ok: boolean;
+  readonly source?: 'env' | 'file' | 'override';
+  /** The env var a caller would set, so a refusal names its fix. */
+  readonly envVar?: string;
+  readonly reason?: string;
+}
+
+/**
  * The one place a key is handed out. A bridge declares its capabilities, and
  * the gate releases the key only for a call it declared.
  */
 export interface CapabilityGate {
   keyFor(service: string, capability: BridgeCapability, declared: BridgeCapabilities): string;
   hasKey(service: string): boolean;
+  /** Optional: the verdict a plan reads. Absent means the plan can only ask `hasKey`. */
+  planFor?(service: string, capability: BridgeCapability, declared: BridgeCapabilities): GateVerdict;
 }
 
 /** What this process sent, so a router can tell a new message from its own. */
