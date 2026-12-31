@@ -41,6 +41,8 @@ export interface StartRequest {
 
 export interface OpenHandsConnector {
   listConversations(key: string, limit: number): Promise<unknown>;
+  /** Server-side title filter; the caller still matches the exact title. */
+  searchByTitle(key: string, title: string, limit: number): Promise<unknown>;
   getConversation(key: string, id: string): Promise<Record<string, unknown>>;
   searchEvents(record: Record<string, unknown>, key: string, query: EventQuery): Promise<EventPage>;
   getEventsById(record: Record<string, unknown>, key: string, ids: readonly string[]): Promise<unknown[]>;
@@ -80,6 +82,19 @@ export function createOpenHandsConnector(options: OpenHandsConnectorOptions): Op
       return http.send({
         method: 'GET',
         url: `${base}/api/v1/app-conversations/search?limit=${limit}`,
+        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+        secrets: [key],
+      });
+    },
+
+    async searchByTitle(key, title, limit) {
+      const params = new URLSearchParams({
+        title__contains: title,
+        limit: String(limit),
+      });
+      return http.send({
+        method: 'GET',
+        url: `${base}/api/v1/app-conversations/search?${params.toString()}`,
         headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
         secrets: [key],
       });
