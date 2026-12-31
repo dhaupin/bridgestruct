@@ -203,6 +203,41 @@ bridgestruct route openhands <from-id> openhands <to-id> --once
 bridgestruct route openhands <from-id> openhands <to-id> --interval=5000
 ```
 
+### Delegate to a child conversation
+
+A bridge runs a task in a child conversation: a second agent that starts with none of your history and reports back.
+
+```typescript
+import { buildBrief, delegate, getBridge } from 'bridgestruct';
+
+const handle = await delegate(getBridge('openhands'), {
+  task: buildBrief({
+    goal: 'Make `npm run site:check` pass on this branch.',
+    constraints: ['Do not change the package version'],
+    paths: ['docs/adapters.md'],
+  }),
+  title: 'site-check fix',   // the pool reuses a conversation with this exact title
+  policy: 'auto',
+});
+
+const result = await handle.result({ waitMs: 10 * 60_000 });
+console.log(result.path, result.state, result.answer); // pool done ...
+```
+
+An adapter declares how it can delegate, next to `capabilities`:
+
+| `subagents` | Who launches the child |
+|---|---|
+| `native` | The service does, through its own tool or API |
+| `pool` | Bridgestruct does, as an ordinary conversation (`send` or `start`) |
+| `none` | Nobody; `auto` still tries the pool and it refuses with the missing capability |
+
+`policy` is `native`, `pool` or `auto` (the default). `auto` tries native when the adapter declares it, and falls back to the pool on a refusal, a plan limit or a rate limit - never on a 401, which would hide a bad key behind a second error. The brief is the same text on both paths, so a fallback never loses the task.
+
+`buildBrief` exists because a child cannot see your history: it writes the goal, the constraints, the paths and the way back into one text, and refuses an empty goal.
+
+OpenHands declares `native` and refuses it with the verified reason: its only child-launch operation authenticates with the sandbox's `X-Access-Token`, which an account key cannot produce, so `auto` runs the pool there. `cancel()` says plainly that there is no verified stop. [Delegating work](https://docs.creadev.org/bridgestruct/delegate/) has the policy table and the reuse rules.
+
 ## CLI
 
 ```

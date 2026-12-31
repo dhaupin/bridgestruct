@@ -64,6 +64,7 @@ export function createFakeBridge(options: {
     capabilities: ALL,
     inbound: 'poll',
     delivery: 'midstream',
+    subagents: 'none',
     async list() {
       return [];
     },

@@ -27,6 +27,10 @@ export { createFileCursorStore, createMemoryCursorStore } from './services/curso
 export { createFileQueue, createMemoryQueue } from './services/queue-store.ts';
 export type { DeliveryQueue, QueuedDelivery } from './services/queue-store.ts';
 export { isRetryableDeliveryError } from './services/delivery.ts';
+export { buildBrief } from './services/brief.ts';
+export { createDelegator, delegate, isNativeFallback } from './services/delegate.ts';
+export type { Delegator, DelegatorOptions } from './services/delegate.ts';
+export { sandboxAlive, sandboxGone } from './services/sandbox.ts';
 export { cursorFilePath, queueDirPath, stateDir } from './paths.ts';
 export { createOutbox } from './services/outbox.ts';
 export { busyPolicyFor, createRouter, routeKey } from './services/router.ts';
@@ -61,13 +65,22 @@ export type {
   BridgeMessage,
   BusyPolicy,
   CapabilityGate,
+  BriefFields,
   ConversationRead,
   ConversationState,
   ConversationSummary,
+  DelegateHandle,
+  DelegateInput,
+  DelegatePath,
+  DelegatePolicy,
+  DelegateResult,
+  DelegateState,
   DeliveryMode,
   DeliveryOutcome,
   EnvMap,
   InboundMode,
+  NativeLaunch,
+  SubagentMode,
   ListOptions,
   MessageKind,
   MessageStore,
