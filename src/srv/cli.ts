@@ -29,6 +29,7 @@ import type {
   ConversationState,
   MessageStore,
   SendResult,
+  DelegateHandle,
   StartedConversation,
   Subscription,
 } from '../types.ts';
@@ -58,6 +59,7 @@ const USAGE = [
   '  bridgestruct <service> last <id> [count]',
   '  bridgestruct <service> send <id> <message...> [--when=queue|inject|error]',
   '  bridgestruct <service> start <repo|-> <message...>',
+  '  bridgestruct <service> delegate <task...> [--title=x] [--repo=owner/name] [--isolation=worktree|shared] [--policy=native|pool|auto]',
   '  bridgestruct <service> status <id>',
   '  bridgestruct <service> follow <id> [--interval=ms] [--from=cursor] [--max=n]',
   '  bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms] [--intent=task|amendment]',
@@ -83,6 +85,7 @@ const COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
   last: [],
   send: ['when', 'budget', 'spent'],
   start: ['budget', 'spent'],
+  delegate: ['title', 'repo', 'isolation', 'policy', 'budget', 'spent'],
   status: [],
   follow: ['interval', 'from', 'max'],
   route: ['once', 'interval', 'intent'],
@@ -616,6 +619,55 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
       if (run.reused) {
         const started = run.result as StartedConversation | undefined;
         out(`already started as ${started?.id ?? run.receipt.conversationId ?? 'unknown'}: nothing was started again`);
+        return EXIT_OK;
+      }
+      if (run.receipt.outcome === 'failed' || run.receipt.outcome === 'cancelled') {
+        stderr(`error: ${run.receipt.error?.message ?? 'the commit failed'}`);
+        return EXIT_FAILED;
+      }
+      stderr(`error: ${refusedLine(run.receipt)}`);
+      return EXIT_REFUSED;
+    }
+
+    if (command === 'delegate') {
+      const { positional, flags } = parseArgs(args);
+      assertFlags(command, flags);
+      const task = positional.join(' ');
+      if (task.trim() === '') throw new UsageError('delegate needs a task');
+      const policy = flags.get('policy');
+      if (policy !== undefined && policy !== 'native' && policy !== 'pool' && policy !== 'auto') {
+        throw new UsageError(`--policy must be native, pool or auto (got ${policy})`);
+      }
+      const isolation = flags.get('isolation');
+      if (isolation !== undefined && isolation !== 'worktree' && isolation !== 'shared') {
+        throw new UsageError(`--isolation must be worktree or shared (got ${isolation})`);
+      }
+      const repo = flags.get('repo');
+      if (repo !== undefined && !/^[^\s/]+\/[^\s/]+$/.test(repo)) {
+        throw new UsageError(`--repo is owner/name (got ${repo})`);
+      }
+      const title = flags.get('title');
+      const budget = budgetFrom(flags);
+      const action: Action = {
+        kind: 'delegate',
+        service,
+        task,
+        ...(title ? { title } : {}),
+        ...(repo ? { repository: repo } : {}),
+        ...(isolation ? { isolation: isolation as 'worktree' | 'shared' } : {}),
+        ...(policy ? { policy: policy as 'native' | 'pool' | 'auto' } : {}),
+        ...(budget ? { context: { budget } } : {}),
+      };
+      if (booleanFlag(flags, 'dry-run')) return printPlan(actions.plan(action), out);
+      const run = await actions.run(action);
+      if (run.dryRun) return printPlan(run.plan, out);
+      if (run.committed) {
+        const handle = run.result as DelegateHandle;
+        out(`delegated to ${handle.conversationId} (${handle.path})`);
+        return EXIT_OK;
+      }
+      if (run.reused) {
+        out(`already delegated as ${run.receipt.conversationId ?? 'unknown'}: nothing was started again`);
         return EXIT_OK;
       }
       if (run.receipt.outcome === 'failed' || run.receipt.outcome === 'cancelled') {

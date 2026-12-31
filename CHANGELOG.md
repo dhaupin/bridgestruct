@@ -27,6 +27,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   and `start`, and exit code `3` for a refusal. `receiptFilePath`, `actionKey`,
   `estimateOf` and `utf8Bytes` are exported.
 
+- A delegation is planned like a send: `{ kind: 'delegate', task, title, policy }` answers
+  with the path it would take (`native` or `pool`, and whether `auto` may fall back),
+  the child it would make or reuse, the `lane:spawn` permission and the budget, before
+  a sandbox exists. A committed delegation leaves a `delegated` receipt with the child
+  id and the path that ran, and is recorded but not replayed - the pool decides by
+  title whether a second run reuses the child. `E_SUBAGENTS` joins the registry.
+- `bridgestruct <service> delegate <task...>` with `--title`, `--repo`, `--isolation`,
+  `--policy`, `--budget`, `--spent` and `--dry-run`.
+
 ### Changed
 
 - The CLI `send` and `start` commit through the planner, so a refusal is a plan

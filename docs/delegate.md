@@ -144,6 +144,32 @@ next reader does not have to re-derive it.
 
 `findByTitle` on that adapter is real, and it is what makes the pool work there.
 
+## Plan before the sandbox
+
+A delegation is the action that spends the most, so it is planned like a send:
+`createActions({ bridge }).plan({ kind: 'delegate', service, task, title })` answers
+with the path it would take (`native` or `pool`, and whether `auto` may fall back),
+the child it would make, the lane permission it needs (`lane:spawn`, not
+`lane:send`), the budget it would spend and every refusal before a sandbox exists.
+The CLI has the same door:
+
+```bash
+bridgestruct openhands delegate "Run the site check." --title=site-check --repo=dhaupin/bridgestruct --dry-run
+```
+
+What the plan cannot know is whether the pool would reuse a child with that title,
+because that is a read of the service's conversations. The plan says
+`reuse: 'unknown until the pool reads its titles'` instead of guessing.
+
+A committed delegation leaves a `delegated` receipt with the child id and the path
+that ran. It is recorded and **not replayed**: the same task and title run again is
+a second delegation, and the pool decides by title whether that reuses the child or
+starts one. A send is replayed because sending the same words twice is never what
+the caller meant; a delegation is not, because running a task again often is.
+
+`cancel` has no plan, because there is no id to plan against until the child exists:
+it is a method on the handle you already hold.
+
 ## What a delegation costs
 
 A pooled child is a real conversation: it has its own sandbox, its own turns and
