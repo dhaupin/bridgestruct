@@ -132,12 +132,24 @@ and checks no parentage. `resolveLanePath` is still the resolver - it
 accepts a name or an id, refuses an ambiguous name and refuses a lane that is
 not under the level named above it. A caller holding names resolves first.
 
+## Writes over the door
+
+When `BRIDGESTRUCT_VANT_BASE` names Vant's HTTP base URL, the adapter routes its two write calls through the door:
+
+- `send` reads the roster from `GET /bridges`, then posts `{text, author}` to `POST /bridges/<lane>/send`.
+- `start` posts `{name}` to `POST /bridges/<lane>/start`, then sends the first message to the new agent through the door.
+
+The key comes from the capability gate (`BRIDGESTRUCT_VANT_KEY`, or `"vant"` in `keys.json`) for the `send` or `start` capability, and goes in the `x-api-key` header. Door errors keep Vant's code, including `429 ESCROW_DENIED` for a spent budget, and the key is redacted from error text.
+
+Reads (`list`, `read`, `status`) stay in-process. With no base URL, writes stay in-process too, so a withheld `canWrite` still refuses with `E_SANDBOX`. There is no silent fallback from one path to the other. The lane scope rule still applies on both paths: a bridge with no `BRIDGESTRUCT_VANT_LANE` refuses.
+
 ## What to configure
 
 ```sh
 BRIDGESTRUCT_VANT_LANE="Acme Corp/Engineering/Frontend"   # the lane scope
 BRIDGESTRUCT_VANT_CHANNEL=lane                            # channel prefix, default `lane`
-VANT_AUTH_KEY=...                                         # over HTTP, and for the door
+BRIDGESTRUCT_VANT_BASE=http://127.0.0.1:3456             # Vant HTTP base for /bridges writes
+BRIDGESTRUCT_VANT_KEY=...                                 # x-api-key for the door (gate-released)
 ```
 
-In-process Vant needs no key: its sandbox is the authority, and `getBridge('vant')` never asks the gate for one.
+In-process reads need no key: the sandbox is the authority, and `getBridge('vant')` never asks the gate for a key until a write goes over the door.
