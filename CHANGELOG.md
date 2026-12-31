@@ -56,6 +56,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Vant's traveller implementation is cross-referenced against
+  `src/services/traveller.ts` (`labs/reports/T9_BRIDGESTRUCT_VANT_DOOR.md`):
+  `tr/1`, the known list and the profile bounds match field for field, and two
+  gaps are named rather than papered over - the `av: 2` address generation with
+  its sorted signer set has no counterpart here, and Vant's lane resolver
+  refuses ambiguous names and broken parentage where our door takes ids.
+- `docs/vant-integration.md` documents the lane door Vant can serve
+  (`dhaupin/vant#881`, unmerged) and what it publishes, including the two
+  deliberate differences from this library's door: the `/bridges/capabilities`
+  prefix and the path form of a lane address.
 - The published declarations no longer reference `NodeJS.ProcessEnv` or
   `NodeJS.Platform`, so a consumer without `@types/node` can typecheck.
 - The router queues an amendment for a bridge that cannot inject instead of
