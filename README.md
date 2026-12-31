@@ -340,8 +340,13 @@ A key is released only for a capability the bridge declared: the capability gate
 | `BRIDGESTRUCT_VANT_BASE` | *(unset)* | Vant's HTTP base URL, for example `http://127.0.0.1:3456`. When set, `send` and `start` post to `/bridges/<lane>/send` and `/bridges/<lane>/start`. |
 | `BRIDGESTRUCT_VANT_CHANNEL` | `lane` | Channel prefix for an agent's inbox. |
 | `BRIDGESTRUCT_VANT_KEY` | *(unset)* | Vant key sent as `x-api-key` to the `/bridges` door. Released only for `send` or `start` through the capability gate. |
+| `BRIDGESTRUCT_VANT_ENV_FILE` | `.env` in the working directory | Path to the Vant install's `.env` file. The in-process connector reads `VANT_STORAGE_KEY` from this file when the environment does not already set one. |
 
 Reads (`list`, `read`, `status`) stay in-process. Writes use the door only when `BRIDGESTRUCT_VANT_BASE` is set; with no base URL the adapter keeps the in-process path and its `E_SANDBOX` `canWrite` refusal, with no silent fallback. The door charges its own escrow on writes, and a `429 ESCROW_DENIED` refusal keeps that code. Keys are redacted from door errors.
+
+In-process Vant requires Vant's modules directly, so Vant's own launcher is not there to load the install's `.env`. When the connector loads, it reads `VANT_STORAGE_KEY` from the Vant install's `.env` in the working directory (or from `BRIDGESTRUCT_VANT_ENV_FILE`) if the environment does not already set one. An exported `VANT_STORAGE_KEY` wins over the file. The key is never printed or logged, and it is redacted from error messages.
+
+Vant's sandbox denies by default. With no sandbox configured, reads refuse before the call. Configure the sandbox's capability scopes for the install (`canRead`, `canWrite`, `canSpawn`), or set `VANT_GATE_STRICT=0` for local use. When `VANT_STORAGE_KEY` is missing, the refusal says to load the Vant install's `.env` or export `VANT_STORAGE_KEY`. When the sandbox refuses, it says to configure the sandbox's capability scopes or set `VANT_GATE_STRICT=0`.
 
 Keys are never committed, never printed and never put in an error message. CLI output, HTTP errors, network errors and event text all pass through redaction: known key values, `Bearer` and `Basic` headers, `X-Session-API-Key`, token query parameters, JSON secret fields, known token prefixes, JWTs, and long mixed-case random strings. A 32-character lowercase hex conversation id is not a token and stays readable.
 
