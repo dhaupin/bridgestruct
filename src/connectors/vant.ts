@@ -23,9 +23,75 @@
  * Nothing here loads Vant until a call needs it, so importing this module in a
  * process without Vant is harmless.
  */
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
+import { redactString } from '../redact.ts';
 import { BridgeError } from '../types.ts';
 import type { Lane, LanePath, LaneTree } from '../services/vant-lane.ts';
+
+const ENV_FILE_VAR = 'BRIDGESTRUCT_VANT_ENV_FILE';
+const STORAGE_KEY_VAR = 'VANT_STORAGE_KEY';
+
+export interface VantEnvOptions {
+  /** The Vant install's `.env` file, overriding `BRIDGESTRUCT_VANT_ENV_FILE` and `.env` in the working directory. */
+  readonly envFile?: string;
+  /** The working directory used when no env file is configured. */
+  readonly cwd?: string;
+}
+
+/** The storage key is a secret: keep it out of every error message. */
+function storageKeySecrets(): string[] {
+  const current = process.env[STORAGE_KEY_VAR];
+  return typeof current === 'string' && current.trim() !== '' ? [current.trim()] : [];
+}
+
+export function vantEnvFilePath(options: VantEnvOptions = {}): string {
+  const configured = (options.envFile ?? process.env[ENV_FILE_VAR])?.trim();
+  return configured && configured !== ''
+    ? path.resolve(configured)
+    : path.join(options.cwd ?? process.cwd(), '.env');
+}
+
+/** One `KEY=value` from a `.env` file, with quotes, `export` and comments handled. */
+function envValue(content: string, wanted: string): string | undefined {
+  for (const rawLine of content.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (line === '' || line.startsWith('#')) continue;
+    if (line.startsWith('export ')) line = line.slice('export '.length).trim();
+    const equals = line.indexOf('=');
+    if (equals <= 0) continue;
+    if (line.slice(0, equals).trim() !== wanted) continue;
+    let value = line.slice(equals + 1).trim();
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1);
+    } else {
+      const comment = value.indexOf(' #');
+      if (comment >= 0) value = value.slice(0, comment).trim();
+    }
+    return value === '' ? undefined : value;
+  }
+  return undefined;
+}
+
+/**
+ * Load `VANT_STORAGE_KEY` from the Vant install's `.env` when the environment
+ * does not already set it. Vant's own launcher loads `.env`; bridgestruct
+ * requires Vant's modules directly, so it has to read the file itself.
+ */
+export function applyVantEnvFile(options: VantEnvOptions = {}): void {
+  const existing = process.env[STORAGE_KEY_VAR];
+  if (typeof existing === 'string' && existing.trim() !== '') return;
+  let content: string;
+  try {
+    content = readFileSync(vantEnvFilePath(options), 'utf8');
+  } catch {
+    return;
+  }
+  const key = envValue(content, STORAGE_KEY_VAR);
+  if (key === undefined) return;
+  process.env[STORAGE_KEY_VAR] = key;
+}
 
 export type MaybePromise<T> = T | Promise<T>;
 
@@ -160,9 +226,10 @@ export interface VantInProcess {
 export class VantSandboxError extends BridgeError {
   readonly scope: VantScope;
 
-  constructor(scope: VantScope) {
+  constructor(scope: VantScope, reason?: string) {
+    const why = reason && reason.trim() !== '' ? `: ${redactString(reason.trim(), storageKeySecrets())}` : '';
     super(
-      `Vant's sandbox withholds ${scope}: capabilities are per-process, so grant it in the SAME process as this call (lib/sandbox.js setScopes, or \`vant org grant\`)`,
+      `Vant's sandbox withholds ${scope}${why}. Configure the sandbox's capability scopes for this install, or set VANT_GATE_STRICT=0 for local use. A grant is per-process, so grant it in the SAME process as this call (lib/sandbox.js setScopes, or \`vant org grant\`)`,
       'E_SANDBOX',
     );
     this.name = 'VantSandboxError';
@@ -172,8 +239,9 @@ export class VantSandboxError extends BridgeError {
 
 export class VantMissingError extends BridgeError {
   constructor(detail: string) {
+    const safe = redactString(detail, storageKeySecrets());
     super(
-      `Vant is not loadable here: ${detail}. Run bridgestruct inside the Vant process (or install vant-os alongside it)`,
+      `Vant is not loadable here: ${safe}. Load the Vant install's .env (or export VANT_STORAGE_KEY) so the install's key is in the environment; also make sure vant-os is installed alongside bridgestruct (or run bridgestruct inside the Vant process)`,
       'E_VANT_MISSING',
     );
     this.name = 'VantMissingError';
@@ -202,9 +270,25 @@ const SCOPES: Readonly<Record<VantScope, keyof VantSandboxPort>> = {
   canExec: 'canExec',
 };
 
-function allows(sandbox: VantSandboxPort, scope: VantScope): boolean {
+interface ScopeCheck {
+  readonly ok: boolean;
+  readonly reason?: string;
+}
+
+/** A sandbox check can answer false or throw its own default-deny refusal. */
+function checkScope(sandbox: VantSandboxPort, scope: VantScope): ScopeCheck {
   const fn = sandbox[SCOPES[scope]];
-  return typeof fn === 'function' ? fn.call(sandbox) === true : false;
+  if (typeof fn !== 'function') return { ok: false };
+  try {
+    return { ok: fn.call(sandbox) === true };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { ok: false, reason: redactString(reason, storageKeySecrets()) };
+  }
+}
+
+function allows(sandbox: VantSandboxPort, scope: VantScope): boolean {
+  return checkScope(sandbox, scope).ok;
 }
 
 /**
@@ -214,7 +298,8 @@ function allows(sandbox: VantSandboxPort, scope: VantScope): boolean {
  * alias it. A failure names both attempts rather than the last one, because
  * "not found" and "found but broken" are different problems.
  */
-export function loadVantModules(): VantPort {
+export function loadVantModules(options: VantEnvOptions = {}): VantPort {
+  applyVantEnvFile(options);
   const require = createRequire(import.meta.url);
   const attempts: string[] = [];
   const at = (file: string): Record<string, unknown> => {
@@ -222,7 +307,8 @@ export function loadVantModules(): VantPort {
       try {
         return require(`${pkg}/lib/${file}.js`) as Record<string, unknown>;
       } catch (error) {
-        attempts.push(`${pkg}/lib/${file}.js (${(error as Error).message})`);
+        const message = redactString((error as Error).message, storageKeySecrets());
+        attempts.push(`${pkg}/lib/${file}.js (${message})`);
       }
     }
     throw new VantMissingError(`tried ${attempts.join('; ')}`);
@@ -238,7 +324,7 @@ export function loadVantModules(): VantPort {
   };
 }
 
-export interface InProcessOptions {
+export interface InProcessOptions extends VantEnvOptions {
   /** A port to use as-is (tests, embedding). */
   readonly port?: VantPort;
   /** A lazy loader, called once, on the first call that needs Vant. */
@@ -248,13 +334,14 @@ export interface InProcessOptions {
 export function createInProcessVant(options: InProcessOptions = {}): VantInProcess {
   let cached: VantPort | undefined = options.port;
   const port = (): VantPort => {
-    if (!cached) cached = (options.load ?? loadVantModules)();
+    if (!cached) cached = (options.load ?? (() => loadVantModules(options)))();
     return cached;
   };
 
   const need = (scope: VantScope): VantPort => {
     const loaded = port();
-    if (!allows(loaded.sandbox, scope)) throw new VantSandboxError(scope);
+    const check = checkScope(loaded.sandbox, scope);
+    if (!check.ok) throw new VantSandboxError(scope, check.reason);
     return loaded;
   };
 
