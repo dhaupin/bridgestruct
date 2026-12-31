@@ -16,6 +16,23 @@ export {
 export { createVantHttp } from './connectors/vant-http.ts';
 export type { VantHttp, VantHttpOptions, VantToolCall } from './connectors/vant-http.ts';
 export { createVantDoor } from './srv/vant.ts';
+export {
+  POOL_LAYERS,
+  poolAdmits,
+  poolReceipt,
+  poolRoster,
+  requirePoolAdmission,
+} from './services/vant-pool.ts';
+export type {
+  PoolAdmission,
+  PoolDecision,
+  PoolLayer,
+  PoolReceipt,
+  PoolRefusal,
+  PoolRequest,
+  ReceiptInput,
+  RosterEntry,
+} from './services/vant-pool.ts';
 export type {
   DoorAuth,
   DoorRequest,
