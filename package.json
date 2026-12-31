@@ -70,7 +70,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^24.0.0",
+    "@types/node": "^26.6.12",
     "coreforge": "^1.11.4",
     "eslint": "^10.17.0",
     "packstruct": "1.4.0",
