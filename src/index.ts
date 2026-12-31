@@ -31,6 +31,38 @@ export { buildBrief } from './services/brief.ts';
 export { createDelegator, delegate, isNativeFallback } from './services/delegate.ts';
 export type { Delegator, DelegatorOptions } from './services/delegate.ts';
 export { sandboxAlive, sandboxGone } from './services/sandbox.ts';
+export {
+  DENY_ALL,
+  LANE_PERMISSIONS,
+  LaneError,
+  describeLanePath,
+  laneAllows,
+  laneMembers,
+  layeredRoles,
+  resolveLanePath,
+} from './services/vant-lane.ts';
+export type { Lane, LaneKind, LanePath, LanePermission, LanePolicy, LaneRef, LaneTree } from './services/vant-lane.ts';
+export {
+  LEASE_TTL_MS,
+  TRAVELLER_KNOWN,
+  TRAVELLER_PROFILES,
+  TRAVELLER_VERSION,
+  TravellerError,
+  assertOwnerLine,
+  checkTravellerBounds,
+  claimTraveller,
+  describeTraveller,
+  travellerPolicyOf,
+  travellerProfile,
+} from './services/traveller.ts';
+export type {
+  EffectiveTravellerPolicy,
+  LeaseRequest,
+  TravellerLease,
+  TravellerPacket,
+  TravellerPolicy,
+  TravellerProfile,
+} from './services/traveller.ts';
 export { cursorFilePath, queueDirPath, stateDir } from './paths.ts';
 export { createOutbox } from './services/outbox.ts';
 export { busyPolicyFor, createRouter, routeKey } from './services/router.ts';
