@@ -1,6 +1,6 @@
 {
   "name": "bridgestruct",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "One bridge shape for coding-agent cloud services: list, read, send, start and follow conversations across services, in either direction.",
   "type": "module",
   "license": "MIT",
@@ -63,12 +63,15 @@
     "site:check": "coreforge check",
     "lint:packs": "coreforge lint-packs",
     "doctor": "coreforge doctor",
-    "update:check": "coreforge update --check"
+    "update:check": "coreforge update --check",
+    "build:verify": "coreforge build --verify",
+    "docs": "cd docs && bundle exec jekyll build",
+    "update": "coreforge update"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.0.0",
-    "coreforge": "1.11.3",
+    "coreforge": "^1.11.4",
     "eslint": "^10.17.0",
     "packstruct": "1.4.0",
     "poststruct": "1.7.0",

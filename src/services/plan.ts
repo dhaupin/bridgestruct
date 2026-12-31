@@ -16,7 +16,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { BridgeError, UsageError } from '../types.ts';
+import { calculateDelay } from '@creadev.org/qos/retry';
+import { systemClock } from '../clock.ts';
+import { BridgeError, RateLimitError, UsageError } from '../types.ts';
 import type {
   Bridge,
   BridgeCapability,
@@ -27,6 +29,7 @@ import type {
   DelegatePath,
   DelegatePolicy,
   DeliveryOutcome,
+  SendResult,
 } from '../types.ts';
 import { createDelegator } from './delegate.ts';
 import type { Delegator } from './delegate.ts';
@@ -60,6 +63,7 @@ export const PLAN_REFUSALS = Object.freeze({
   E_BUDGET: 'the action would spend past the budget',
   E_BUDGET_INVALID: 'the budget is zero, negative or inconsistent',
   E_ABORTED: 'the caller cancelled before the commit',
+  E_GOOD_FAITH: 'the lane did not start a turn after 3 good-faith tries',
 } as const);
 
 export type PlanRefusalCode = keyof typeof PLAN_REFUSALS;
@@ -252,6 +256,11 @@ export interface Plan {
 
 export type ReceiptOutcome = 'sent' | 'started' | 'delegated' | 'refused' | 'failed' | 'cancelled';
 
+/** Which case a send try was, so a report after 3 misses says plainly what happened. */
+export type TryCase = 'started' | 'recorded_not_started' | 'transport_miss' | 'typed_refusal';
+
+export const MAX_GOOD_FAITH_TRIES = 3;
+
 /**
  * What one commit left behind. A receipt names the layers that let the action
  * through and the traveller it travelled in, so an answer can be traced without
@@ -271,6 +280,12 @@ export interface Receipt {
   readonly delivery?: DeliveryOutcome;
   readonly conversationId?: string;
   readonly error?: { readonly code: string; readonly message: string };
+  /** Which good-faith try this was, from 1 to 3. */
+  readonly try?: number;
+  /** Which case this try was. A typed refusal is never retried. */
+  readonly tryCase?: TryCase;
+  /** `true` when the send is known to have started or continued a turn. */
+  readonly started?: boolean;
   readonly at: string;
   readonly durationMs: number;
   /**
@@ -730,6 +745,74 @@ function grantFor(action: Action, deps: ActionDeps, capability: BridgeCapability
   };
 }
 
+function receiptStarted(receipt: Receipt): boolean {
+  if (typeof receipt.started === 'boolean') return receipt.started;
+  if (receipt.outcome !== 'sent') return false;
+  const result = receipt.result as SendResult | undefined;
+  if (result) {
+    if (typeof result.started === 'boolean') return result.started;
+    if (result.resumed === false) return false;
+    if (result.delivery === 'queued' || result.delivery === 'injected') return false;
+  }
+  return true;
+}
+
+/** A good-faith try is a send that was recorded without a turn, or a transport miss. */
+function isGoodFaithReceipt(receipt: Receipt): boolean {
+  if (receipt.outcome === 'sent' && !receiptStarted(receipt)) return true;
+  if (receipt.outcome === 'failed' && receipt.tryCase === 'transport_miss') return true;
+  if (receipt.outcome === 'failed' && receipt.tryCase === undefined) {
+    const code = receipt.error?.code;
+    return code === 'network' || code === 'rate_limit' || (code === 'http' && receipt.error?.message !== undefined);
+  }
+  return false;
+}
+
+/** Transport or server faults ride QoS; a typed refusal is not a network miss. */
+function sendFailureCase(error: unknown): 'transport_miss' | 'typed_refusal' {
+  if (error instanceof RateLimitError) return 'transport_miss';
+  if (error instanceof BridgeError) {
+    if (error.code === 'network') return 'transport_miss';
+    if (error.code === 'http' && (error.status === undefined || error.status === 429 || error.status >= 500)) {
+      return 'transport_miss';
+    }
+  }
+  return 'typed_refusal';
+}
+
+/** The QoS answer for one failed try: `retry-after` first, otherwise backoff. */
+function retryDelayFor(error: unknown, tryNumber: number): number {
+  const maxDelayMs = 30_000;
+  if (error instanceof RateLimitError && error.retryAfterMs !== undefined) {
+    return Math.min(Math.max(0, error.retryAfterMs), maxDelayMs);
+  }
+  return calculateDelay(tryNumber - 1, 250, maxDelayMs, 2, false);
+}
+
+function summariseTry(receipt: Receipt): string {
+  const label = receipt.tryCase ?? 'unknown';
+  if (receipt.outcome === 'sent') {
+    return `try ${String(receipt.try ?? '?')}: recorded without a turn`;
+  }
+  const status = receipt.error?.code ? ` ${receipt.error.code}` : '';
+  const detail = receipt.error?.message ? ` (${receipt.error.message})` : '';
+  return `try ${String(receipt.try ?? '?')}: ${label}${status}${detail}`;
+}
+
+async function laneReport(bridge: Bridge, id: string): Promise<string> {
+  if (!bridge.capabilities.status) return 'state not readable';
+  try {
+    const state = await bridge.status(id);
+    const label = state.running === true ? 'running' : state.running === false ? 'finished' : 'unknown';
+    const parts = [`status: ${state.status} (${label})`, `sandbox: ${state.sandbox ?? 'unknown'}`];
+    if (state.idle === true) parts.push('idle: yes, resumable: yes');
+    else if (state.idle === false) parts.push('idle: no');
+    return parts.join(' | ');
+  } catch (error) {
+    return `state could not be read (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
 function costOf(action: Action, context: ActionContext): PlanCost | null {
   if (!context.budget) return null;
   const steps = estimateOf(action, context.traveller).steps;
@@ -755,6 +838,7 @@ export interface Actions {
 export function createActions(deps: ActionDeps): Actions {
   const ledger = deps.ledger ?? createMemoryLedger();
   const now = deps.now ?? (() => Date.now());
+  const clock = deps.clock ?? systemClock;
   /** One commit per key at a time: two callers of one action share the call. */
   const inflight = new Map<string, Promise<RunResult>>();
 
@@ -831,6 +915,9 @@ export function createActions(deps: ActionDeps): Actions {
       error?: { code: string; message: string };
       replayable?: boolean;
       result?: unknown;
+      try?: number;
+      tryCase?: TryCase;
+      started?: boolean;
     } = {},
   ): Receipt => ({
     id: `${action.service}:${planned.idempotencyKey}:${outcome}`,
@@ -848,13 +935,24 @@ export function createActions(deps: ActionDeps): Actions {
     durationMs: Math.max(0, now() - startedAt),
   });
 
-  const execute = async (action: Action, signal: AbortSignal | undefined): Promise<RunResult> => {
+  const execute = async (
+    action: Action,
+    signal: AbortSignal | undefined,
+    goodFaith: readonly Receipt[] = [],
+  ): Promise<RunResult> => {
+    // A good-faith resend is exempt from the budget gate. Key, capability and
+    // lane checks still apply: a typed refusal is never retried.
+    let effective: Action = action;
+    if (action.kind === 'send' && goodFaith.length > 0 && action.context?.budget) {
+      const { budget: _budget, ...context } = action.context;
+      effective = { ...action, context };
+    }
     // Plan again, from the action: the plan is not a token, and the world may
     // have moved since the caller last looked.
-    const planned = plan(action);
+    const planned = plan(effective);
     const startedAt = now();
     if (planned.verdict === 'refuse') {
-      const receipt = receiptFor(action, planned, 'refused', startedAt);
+      const receipt = receiptFor(effective, planned, 'refused', startedAt);
       await ledger.append(receipt);
       return { plan: planned, dryRun: false, committed: false, reused: false, receipt };
     }
@@ -909,29 +1007,83 @@ export function createActions(deps: ActionDeps): Actions {
 
     try {
       if (action.kind === 'send') {
-        const result = await deps.bridge.send(action.conversationId, action.message, {
-          whenBusy: action.whenBusy ?? 'queue',
-        });
-        const refused = result.delivery === 'refused';
-        const receipt = receiptFor(action, planned, refused ? 'refused' : 'sent', startedAt, {
-          delivery: result.delivery,
-          conversationId: result.id,
-          result,
-          ...(refused
-            ? { error: { code: 'E_DELIVERY_REFUSED', message: result.reason ?? 'the service refused the send' } }
-            : {}),
-        });
-        await ledger.append(receipt);
-        return refused
-          ? { plan: planned, dryRun: false, committed: false, reused: false, receipt, result }
-          : { plan: planned, dryRun: false, committed: true, reused: false, receipt, result };
+        const history: string[] = goodFaith.map(summariseTry);
+        let tryNumber = goodFaith.length + 1;
+        for (;;) {
+          try {
+            const result = await deps.bridge.send(action.conversationId, action.message, {
+              whenBusy: action.whenBusy ?? 'queue',
+            });
+            if (result.delivery === 'refused') {
+              // A typed refusal is not a network miss: record it and stop.
+              const receipt = receiptFor(effective, planned, 'refused', startedAt, {
+                delivery: result.delivery,
+                conversationId: result.id,
+                result,
+                try: tryNumber,
+                tryCase: 'typed_refusal',
+                error: { code: 'E_DELIVERY_REFUSED', message: result.reason ?? 'the service refused the send' },
+              });
+              await ledger.append(receipt);
+              return { plan: planned, dryRun: false, committed: false, reused: false, receipt, result };
+            }
+            const started =
+              typeof result.started === 'boolean'
+                ? result.started
+                : result.resumed === true || result.delivery === 'delivered';
+            const tryCase: TryCase = started ? 'started' : 'recorded_not_started';
+            const receipt = receiptFor(effective, planned, 'sent', startedAt, {
+              delivery: result.delivery,
+              conversationId: result.id,
+              result,
+              try: tryNumber,
+              tryCase,
+              started,
+            });
+            await ledger.append(receipt);
+            return { plan: planned, dryRun: false, committed: true, reused: false, receipt, result };
+          } catch (error) {
+            if (!(error instanceof BridgeError)) throw error;
+            const tryCase = sendFailureCase(error);
+            if (tryCase === 'transport_miss' && tryNumber < MAX_GOOD_FAITH_TRIES) {
+              const failed = receiptFor(effective, planned, 'failed', startedAt, {
+                try: tryNumber,
+                tryCase,
+                error: { code: error.code, message: error.message },
+              });
+              await ledger.append(failed);
+              history.push(summariseTry(failed));
+              await clock.sleep(retryDelayFor(error, tryNumber));
+              tryNumber += 1;
+              continue;
+            }
+            const state = await laneReport(deps.bridge, action.conversationId);
+            const failed = receiptFor(effective, planned, 'failed', startedAt, {
+              try: tryNumber,
+              tryCase,
+              error: { code: error.code, message: error.message },
+            });
+            history.push(summariseTry(failed));
+            const message =
+              tryCase === 'transport_miss'
+                ? `3 good-faith tries did not start a turn on ${action.conversationId}: ${history.join('; ')}; lane state: ${state}`
+                : `typed refusal, not retried, for ${action.conversationId}: ${history.join('; ')}; lane state: ${state}`;
+            const receipt = receiptFor(effective, planned, 'failed', startedAt, {
+              try: tryNumber,
+              tryCase,
+              error: { code: error.code, message },
+            });
+            await ledger.append(receipt);
+            return { plan: planned, dryRun: false, committed: false, reused: false, receipt };
+          }
+        }
       }
       if (action.kind === 'start') {
         const result = await deps.bridge.start({
           ...(action.repository ? { repository: action.repository } : {}),
           message: action.message,
         });
-        const receipt = receiptFor(action, planned, 'started', startedAt, {
+        const receipt = receiptFor(effective, planned, 'started', startedAt, {
           conversationId: result.id,
           result,
         });
@@ -941,7 +1093,7 @@ export function createActions(deps: ActionDeps): Actions {
       throw new UsageError('this action has no commit path');
     } catch (error) {
       if (!(error instanceof BridgeError)) throw error;
-      const receipt = receiptFor(action, planned, signal?.aborted ? 'cancelled' : 'failed', startedAt, {
+      const receipt = receiptFor(effective, planned, signal?.aborted ? 'cancelled' : 'failed', startedAt, {
         error: { code: error.code, message: error.message },
       });
       await ledger.append(receipt);
@@ -957,20 +1109,39 @@ export function createActions(deps: ActionDeps): Actions {
       if (options.dryRun) {
         return { plan: planned, dryRun: true, committed: false, reused: false };
       }
-      const done = await ledger.find(planned.idempotencyKey);
-      if (done && done.replayable !== false) {
+      const rows = (await ledger.list()).filter(
+        (row) => row.idempotencyKey === planned.idempotencyKey && row.action === action.kind,
+      );
+      const startedRow = rows.find(
+        (row) => row.outcome === 'started' || (row.outcome === 'sent' && receiptStarted(row)),
+      );
+      if (startedRow && startedRow.replayable !== false) {
         return {
           plan: planned,
           dryRun: false,
           committed: false,
           reused: true,
-          receipt: done,
-          ...(done.result !== undefined ? { result: done.result } : {}),
+          receipt: startedRow,
+          ...(startedRow.result !== undefined ? { result: startedRow.result } : {}),
         };
+      }
+      const goodFaith = rows.filter(isGoodFaithReceipt);
+      if (action.kind === 'send' && goodFaith.length >= MAX_GOOD_FAITH_TRIES) {
+        const state = await laneReport(deps.bridge, action.conversationId);
+        const message = `3 good-faith tries did not start a turn on ${action.conversationId}: ${goodFaith
+          .map(summariseTry)
+          .join('; ')}; lane state: ${state}`;
+        const receipt = receiptFor(action, planned, 'refused', now(), {
+          try: goodFaith.length + 1,
+          tryCase: 'typed_refusal',
+          error: { code: 'E_GOOD_FAITH', message },
+        });
+        await ledger.append(receipt);
+        return { plan: planned, dryRun: false, committed: false, reused: false, receipt };
       }
       const pending = inflight.get(planned.idempotencyKey);
       if (pending) return pending;
-      const running = execute(action, options.signal);
+      const running = execute(action, options.signal, goodFaith);
       inflight.set(planned.idempotencyKey, running);
       try {
         return await running;
@@ -988,9 +1159,12 @@ export function createMemoryLedger(): ReceiptLedger {
       rows.push(receipt);
     },
     find(key) {
-      // Only a completed action is replayable; a failure must stay retryable.
+      // Only a completed action that started is replayable; a failure and a
+      // recorded send with no turn must stay retryable.
       return rows.find(
-        (row) => row.idempotencyKey === key && (row.outcome === 'sent' || row.outcome === 'started'),
+        (row) =>
+          row.idempotencyKey === key &&
+          (row.outcome === 'started' || (row.outcome === 'sent' && receiptStarted(row))),
       );
     },
     list() {
@@ -1048,8 +1222,11 @@ export function createFileLedger(file: string): ReceiptLedger {
       rows.push(receipt);
     },
     find(key) {
-      const row = read().find((entry) => entry.idempotencyKey === key);
-      return row && (row.outcome === 'sent' || row.outcome === 'started') ? row : undefined;
+      return read().find(
+        (entry) =>
+          entry.idempotencyKey === key &&
+          (entry.outcome === 'started' || (entry.outcome === 'sent' && receiptStarted(entry))),
+      );
     },
     list() {
       return read();

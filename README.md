@@ -9,18 +9,20 @@
 
 bridgestruct is a small TypeScript library and CLI. Each adapter turns one cloud coding-agent API into the same bridge shape: `list`, `read`, `send`, `start`, `status` and `subscribe`. Fragile per-service API details live in one adapter file, so one fix helps every consumer, and two services wire together through one interface.
 
+Look at the lane state before you act on it: `status` (and the state `send` reads first) tells you if the lane is idle, running, gone or failed.
+
 ## Status
 
 | Service | Adapter | Inbound | Status |
 | --- | --- | --- | --- |
 | OpenHands Cloud | `src/adapters/openhands.ts` | `poll` | Implemented and tested |
 | Freebuff | `src/adapters/freebuff.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
-| Vant | `src/adapters/vant.ts` | `none` | Implemented in-process: lanes, memory, the bus, and Vant's own attenuated spawn. |
+| Vant | `src/adapters/vant.ts` | `none` | Implemented in-process for reads; writes (`send`, `start`) use Vant's `/bridges` HTTP door when `BRIDGESTRUCT_VANT_BASE` is set. |
 | Kilo Cloud | `src/adapters/kilo-cloud.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
 
 The two empty adapters declare no capabilities, so the capability gate never releases their key, and every method throws `UnsupportedError`. They contain no endpoints, because no API contract has been verified for them.
 
-Vant is different in kind: it is an agent OS with an orgchart, so a lane is a conversation and the adapter runs inside the Vant process, authorised by Vant's sandbox rather than a key. See [Vant integration](https://docs.creadev.org/bridgestruct/vant-integration/).
+Vant is different in kind: it is an agent OS with an orgchart, so a lane is a conversation. Reads (`list`, `read`, `status`) stay in the Vant process, authorised by its sandbox. Writes (`send`, `start`) go through Vant's `/bridges` HTTP door when `BRIDGESTRUCT_VANT_BASE` is set, so bridgestruct does not need an in-process sandbox write grant. With no base URL, writes keep the in-process path and refuse honestly when Vant withholds `canWrite`. See [Vant integration](https://docs.creadev.org/bridgestruct/vant-integration/).
 
 Only OpenHands receives inbound messages today, and it does that by polling. No service has a webhook receiver in this version; `src/services/inbound.ts` is the seam one would plug into.
 
@@ -246,7 +248,7 @@ OpenHands declares `native` and refuses it with the verified reason: its only ch
 bridgestruct services
 bridgestruct <service> list [limit]
 bridgestruct <service> last <id> [count]
-bridgestruct <service> send <id> <message...> [--when=queue|inject|error]
+bridgestruct <service> send <id> <message...> [--when=queue|inject|error|wait]
 bridgestruct <service> start <repo|-> <message...>
 bridgestruct <service> status <id>
 bridgestruct <service> follow <id> [--interval=ms] [--from=cursor] [--max=n]
@@ -254,7 +256,7 @@ bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms] [--int
 bridgestruct --version
 ```
 
-`services` lists every adapter, its implementation state, whether a key is configured, its capabilities, its inbound path and its delivery mode. Exit codes: `0` ok, `1` error (including a delivery refused or still waiting), `2` usage error. `send` prints what happened to the message - delivered, queued for the end of the turn, injected, or refused with the reason - so a script never parses a log.
+`services` lists every adapter, its implementation state, whether a key is configured, its capabilities, its inbound path and its delivery mode. Exit codes: `0` ok, `1` error (including a delivery refused or still waiting), `2` usage error. `send` prints what happened to the message - delivered, queued for the end of the turn, injected, or refused with the reason - so a script never parses a log. A send into a running lane says plainly that midstream delivery may be recorded without starting a turn; use `--when=wait` to wait for idle. A recorded send that never started a turn can be re-sent as a good-faith try, up to 3 tries in total, riding QoS (honour `retry-after`, back off, one try at a time); a typed refusal is not retried.
 
 ## Library
 
@@ -321,6 +323,7 @@ Lookup order for every service:
 1. **Environment variable.** `BRIDGESTRUCT_` + upper-case service name, dashes as underscores, + `_KEY`.
    - `openhands` -> `BRIDGESTRUCT_OPENHANDS_KEY`
    - `freebuff` -> `BRIDGESTRUCT_FREEBUFF_KEY`
+   - `vant` -> `BRIDGESTRUCT_VANT_KEY` (used over HTTP, including the `/bridges` door)
    - `kilo-cloud` -> `BRIDGESTRUCT_KILO_CLOUD_KEY`
 2. **Config file.** A flat JSON object that maps service name to key.
    - Linux and macOS: `~/.config/bridgestruct/keys.json`
@@ -330,6 +333,17 @@ Lookup order for every service:
 If the config file is readable by group or other users, bridgestruct prints a warning and keeps going. Run `chmod 600` to close it.
 
 A key is released only for a capability the bridge declared: the capability gate (`src/gate.ts`) is the single place a key leaves the process, which is also the seam a broker like pipestruct would plug into.
+
+### Vant configuration
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `BRIDGESTRUCT_VANT_LANE` | *(required)* | Orgchart lane path, for example `Acme Corp/Engineering/Frontend`. A bridge with no lane refuses. |
+| `BRIDGESTRUCT_VANT_BASE` | *(unset)* | Vant's HTTP base URL, for example `http://127.0.0.1:3456`. When set, `send` and `start` post to `/bridges/<lane>/send` and `/bridges/<lane>/start`. |
+| `BRIDGESTRUCT_VANT_CHANNEL` | `lane` | Channel prefix for an agent's inbox. |
+| `BRIDGESTRUCT_VANT_KEY` | *(unset)* | Vant key sent as `x-api-key` to the `/bridges` door. Released only for `send` or `start` through the capability gate. |
+
+Reads (`list`, `read`, `status`) stay in-process. Writes use the door only when `BRIDGESTRUCT_VANT_BASE` is set; with no base URL the adapter keeps the in-process path and its `E_SANDBOX` `canWrite` refusal, with no silent fallback. The door charges its own escrow on writes, and a `429 ESCROW_DENIED` refusal keeps that code. Keys are redacted from door errors.
 
 Keys are never committed, never printed and never put in an error message. CLI output, HTTP errors, network errors and event text all pass through redaction: known key values, `Bearer` and `Basic` headers, `X-Session-API-Key`, token query parameters, JSON secret fields, known token prefixes, JWTs, and long mixed-case random strings. A 32-character lowercase hex conversation id is not a token and stays readable.
 

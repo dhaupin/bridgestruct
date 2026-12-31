@@ -57,7 +57,7 @@ const USAGE = [
   '  bridgestruct services',
   '  bridgestruct <service> list [limit]',
   '  bridgestruct <service> last <id> [count]',
-  '  bridgestruct <service> send <id> <message...> [--when=queue|inject|error]',
+  '  bridgestruct <service> send <id> <message...> [--when=queue|inject|error|wait]',
   '  bridgestruct <service> start <repo|-> <message...>',
   '  bridgestruct <service> delegate <task...> [--title=x] [--repo=owner/name] [--isolation=worktree|shared] [--policy=native|pool|auto]',
   '  bridgestruct <service> status <id>',
@@ -176,13 +176,14 @@ function sendLine(id: string, result: SendResult): string {
     parts.push(
       result.resumed === true
         ? `resumed after ${seconds(result.waitedMs)}`
-        : `not resumed within ${seconds(result.waitedMs)}, so it is queued on their side`,
+        : `not resumed within ${seconds(result.waitedMs)}: the text is recorded but no turn started`,
     );
   }
+  if (result.warning) parts.push(result.warning);
   return `sent to ${id} (${parts.join(', ')})`;
 }
 
-const BUSY_POLICIES: readonly BusyPolicy[] = ['inject', 'queue', 'error'];
+const BUSY_POLICIES: readonly BusyPolicy[] = ['inject', 'queue', 'error', 'wait'];
 
 function busyPolicy(flags: ReadonlyMap<string, string>): BusyPolicy {
   const value = flags.get('when');

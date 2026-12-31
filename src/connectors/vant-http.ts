@@ -20,8 +20,16 @@
  *      team tool, and it is a write). Over HTTP, lanes are agents, and the tree
  *      comes from the in-process connector or not at all.
  *
- * Auth is Vant's: `x-api-key` with `VANT_AUTH_KEY`. Errors keep Vant's code.
+ * Vant's `/bridges` lane door is also here, because it is the same origin and
+ * the same key: `GET /bridges` reads the roster, `POST /bridges/<lane>/send`
+ * and `POST /bridges/<lane>/start` are the two writes. A lane address in a URL
+ * is `/`-separated ids (`org/dept/team/role/agent`), so a caller passes the
+ * segments and this module encodes each one.
+ *
+ * Auth is Vant's: `x-api-key` with `VANT_AUTH_KEY` (or the lane door's key).
+ * Errors keep Vant's code and redact the key.
  */
+import { redactString } from '../redact.ts';
 import { BridgeError, RateLimitError } from '../types.ts';
 
 export interface VantHttpOptions {
@@ -38,6 +46,44 @@ export interface VantToolCall {
   readonly args?: Readonly<Record<string, unknown>>;
 }
 
+export interface VantDoorLane {
+  readonly address?: string;
+  readonly agent?: string;
+  readonly roles?: readonly string[];
+  readonly brain?: string | null;
+  readonly source?: string;
+}
+
+export interface VantDoorSendResult {
+  readonly face?: string;
+  readonly lane?: string;
+  readonly channel?: string;
+  readonly created?: boolean;
+  readonly delivered?: boolean;
+  readonly message?: { readonly id?: string; readonly timestamp?: number | null } | null;
+}
+
+export interface VantDoorStartResult {
+  readonly face?: string;
+  readonly lane?: string;
+  readonly agent?: {
+    readonly id?: string;
+    readonly name?: string;
+    readonly role?: string;
+    readonly capabilities?: unknown;
+  };
+}
+
+export interface VantDoorSendOptions {
+  readonly author?: string;
+}
+
+export interface VantDoorStartOptions {
+  readonly name?: string;
+  readonly parent?: string;
+  readonly capabilities?: unknown;
+}
+
 export interface VantHttp {
   readonly kind: 'http';
   readonly baseUrl: string;
@@ -48,6 +94,19 @@ export interface VantHttp {
   send(channel: string, content: string, from?: string): Promise<unknown>;
   memory(name: string): Promise<string>;
   spawn(input: Readonly<Record<string, unknown>>): Promise<unknown>;
+  /** `GET /bridges`: the lane roster, including each lane's pipe-separated address. */
+  lanes(): Promise<readonly VantDoorLane[]>;
+  /** `POST /bridges/<lane>/send`: a message into the lane's channel. */
+  sendLane(
+    address: readonly string[],
+    text: string,
+    options?: VantDoorSendOptions,
+  ): Promise<VantDoorSendResult>;
+  /** `POST /bridges/<lane>/start`: spawn an agent in the lane. */
+  startLane(
+    address: readonly string[],
+    options?: VantDoorStartOptions,
+  ): Promise<VantDoorStartResult>;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -131,6 +190,83 @@ export function createVantHttp(options: VantHttpOptions): VantHttp {
     return payload;
   }
 
+  /**
+   * The `/bridges` door. A refusal raised by Vant keeps both its code and its
+   * status; `429 ESCROW_DENIED` is a budget refusal rather than a rate limit,
+   * so a caller sees the code instead of waiting for a retry that cannot pay.
+   */
+  async function doorRequest(path: string, init: RequestInit = {}): Promise<unknown> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await options.fetch(`${base}${path}`, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': options.apiKey,
+          ...(init.headers as Record<string, string> | undefined),
+        },
+      });
+    } catch (error) {
+      const detail = redactString(error instanceof Error ? error.message : String(error), [options.apiKey]);
+      throw new BridgeError(`Vant at ${base} did not answer: ${detail}`, 'network');
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const text = await response.text();
+    let payload: unknown;
+    try {
+      payload = text === '' ? {} : JSON.parse(text);
+    } catch {
+      const snippet = redactString(text.slice(0, 120), [options.apiKey]);
+      throw new BridgeError(
+        `Vant answered ${String(response.status)} with something that is not JSON: ${snippet}`,
+        'shape',
+        response.status,
+      );
+    }
+    const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {};
+    const code = typeof record.code === 'string' ? record.code : undefined;
+    const detail =
+      typeof record.error === 'string'
+        ? record.error
+        : typeof record.message === 'string'
+          ? record.message
+          : JSON.stringify(payload).slice(0, 200);
+    const clean = redactString(detail, [options.apiKey]);
+
+    if (!response.ok) {
+      if (response.status === 429) {
+        if (code === 'ESCROW_DENIED') {
+          throw new BridgeError(`Vant refused the write (ESCROW_DENIED): ${clean}`, code, 429);
+        }
+        const retryAfter = Number(response.headers.get('retry-after'));
+        throw new RateLimitError(
+          `Vant rate-limited this call: ${clean}`,
+          Number.isFinite(retryAfter) ? retryAfter * 1000 : undefined,
+        );
+      }
+      throw new BridgeError(
+        `Vant answered ${String(response.status)}${code ? ` (${code})` : ''}: ${clean}`,
+        code ?? 'http',
+        response.status,
+      );
+    }
+    if (typeof record.error === 'string') {
+      throw new BridgeError(clean, code ?? 'E_VANT_TOOL');
+    }
+    return payload;
+  }
+
+  const laneUrl = (address: readonly string[], action?: 'read' | 'send' | 'start'): string => {
+    const segments = address.filter((segment) => segment !== '').map(encodeURIComponent);
+    if (segments.length === 0) throw new BridgeError('a Vant lane address needs at least one segment', 'usage');
+    return `/bridges/${segments.join('/')}${action ? `/${action}` : ''}`;
+  };
+
   return {
     kind: 'http',
     baseUrl: base,
@@ -173,6 +309,41 @@ export function createVantHttp(options: VantHttpOptions): VantHttp {
       // `agent_spawn` is admin tier: this refuses unless the operator enabled
       // and granted it, and the refusal is Vant's own.
       return call({ tool: 'agent_spawn', args: input });
+    },
+
+    async lanes(): Promise<readonly VantDoorLane[]> {
+      const payload = await doorRequest('/bridges', { method: 'GET' });
+      const list = typeof payload === 'object' && payload !== null ? (payload as { lanes?: unknown }).lanes : undefined;
+      return Array.isArray(list) ? (list as VantDoorLane[]) : [];
+    },
+
+    async sendLane(
+      address: readonly string[],
+      text: string,
+      sendOptions: VantDoorSendOptions = {},
+    ): Promise<VantDoorSendResult> {
+      const body: Record<string, unknown> = { text };
+      if (sendOptions.author !== undefined) body.author = sendOptions.author;
+      const payload = await doorRequest(laneUrl(address, 'send'), {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      return payload as VantDoorSendResult;
+    },
+
+    async startLane(
+      address: readonly string[],
+      startOptions: VantDoorStartOptions = {},
+    ): Promise<VantDoorStartResult> {
+      const body: Record<string, unknown> = {};
+      if (startOptions.name !== undefined) body.name = startOptions.name;
+      if (startOptions.parent !== undefined) body.parent = startOptions.parent;
+      if (startOptions.capabilities !== undefined) body.capabilities = startOptions.capabilities;
+      const payload = await doorRequest(laneUrl(address, 'start'), {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      return payload as VantDoorStartResult;
     },
   };
 }

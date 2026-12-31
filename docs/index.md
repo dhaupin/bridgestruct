@@ -542,6 +542,9 @@ message was stored, and a retry would send it twice.
 
 ## Delivery while the agent is busy
 
+**Look at the lane state before you act on it.** `status` tells you idle,
+running, gone or failed, and `send` reads that state first.
+
 Two services, two behaviours: OpenHands accepts a message inside a running turn
 and the agent sees it now, while Freebuff holds the message until the turn ends.
 A caller that cannot tell those apart cannot know whether "sent" means "the
@@ -552,9 +555,13 @@ chooses what should happen:
 
 | `whenBusy` | On a busy agent | On an idle agent |
 | --- | --- | --- |
-| `queue` (the default) | post, `delivery: 'queued'` | post, `delivery: 'delivered'` |
-| `inject` | post, `delivery: 'injected'` | post, `delivery: 'delivered'` |
+| `queue` (the default) | post, `delivery: 'queued'`, with a midstream warning | post, `delivery: 'delivered'` |
+| `inject` | post, `delivery: 'injected'`, with a midstream warning | post, `delivery: 'delivered'` |
 | `error` | do not post, `ok: false`, `delivery: 'refused'` | post, `delivery: 'delivered'` |
+| `wait` | wait for idle, then post and resume | post, `delivery: 'delivered'` |
+
+A send into a running lane warns plainly that midstream delivery may be
+recorded without starting a turn. A gone or failed lane is refused and named.
 
 ```typescript
 await bridge.send(id, 'carry on');                              // queue
@@ -696,7 +703,7 @@ to prove it.
 bridgestruct services
 bridgestruct openhands list [limit]
 bridgestruct openhands last <id> [count]
-bridgestruct openhands send <id> <message...> [--when=queue|inject|error]
+bridgestruct openhands send <id> <message...> [--when=queue|inject|error|wait]
 bridgestruct openhands start <repo|-> <message...>
 bridgestruct openhands delegate <task...> [--title=x] [--repo=owner/name] [--policy=native|pool|auto]
 bridgestruct openhands status <id>
@@ -745,8 +752,15 @@ commit the send it was meant to hold back. `--dry-run=yes` is a usage error too:
 switch takes no value.
 
 A committed `send` or `start` appends a receipt to `receipts.jsonl` next to
-`keys.json`, and sending the same words to the same conversation twice sends once:
-the second call prints `already sent as <id>: nothing was sent again`.
+`keys.json`, and sending the same words to the same conversation twice sends once
+when the first send started a turn: the second call prints
+`already sent as <id>: nothing was sent again`. If the text was recorded but no
+turn started, or the lane went idle with no reply, the resend is a good-faith
+try: it is exempt from the dedupe, rate and budget gates, up to 3 tries in
+total. Each try records its case (`recorded_not_started`, `transport_miss` or
+`typed_refusal`); transport or server faults follow QoS (`retry-after`, then
+backoff, one try at a time), and a typed refusal is not retried. After 3 misses
+or a 4th attempt the report names the lane state plainly.
 
 Exit codes: `0` ok or planned clean, `1` failed, `2` usage error, `3` refused -
 nothing was sent.
@@ -826,16 +840,7 @@ events, send one follow-up) is the owner's to run with a real key.
 
 ## The build to use
 
-`1.0.1` is the build to use. `1.0.0` is what npm serves today, and its CLI runs,
-but its tarball carries two defects the publish ladder refuses: 38
-`dist/**/*.js.map` files, and an `exports` map with no `require` condition, so
-`require('bridgestruct')` fails against it. A published version is immutable, so
-`1.0.0` could not be re-verified or re-cut. The fix is
-[#39](https://github.com/dhaupin/bridgestruct/pull/39) - the build emits no maps,
-and `exports["."]` gains a `require` condition beside `import` - and it lands in
-`1.0.1`. The ladder refuses both, but the coreforge this tree pins reads the
-tarball only after the version is immutable, which is why `1.0.0` shipped with
-them.
+`1.0.1` is what npm serves today, and it is the good build: the tarball carries no `.map` files, and the root export answers `require` as well as `import`. `1.0.0` shipped 38 `dist/**/*.js.map` files and an `exports` map with no `require` condition, so `require('bridgestruct')` failed against it. A published version is immutable, so `1.0.0` could not be re-verified or re-cut; the fix is [#39](https://github.com/dhaupin/bridgestruct/pull/39) - the build emits no maps, and `exports["."]` gains a `require` condition beside `import` - and `1.0.1` is the version that carries it. The ladder that refuses both defects now runs before the upload rather than after it (coreforge 1.11.4, pinned in this tree), so a tarball with either one is refused before it can become a version.
 
 ## Not in this version
 

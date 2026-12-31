@@ -123,3 +123,77 @@ test('a dropped connection is a network error, not a shape error', async () => {
     return true;
   });
 });
+
+test('the door roster reads GET /bridges with the Vant key', async () => {
+  const { connector, calls } = options(() =>
+    json({ face: 'api', lanes: [{ address: 'org_1|team_1|agent_1', agent: 'agent_1' }] }),
+  );
+  const lanes = await connector.lanes();
+  assert.equal(calls[0]?.url, 'http://vant.test/bridges');
+  assert.equal(calls[0]?.method, 'GET');
+  assert.equal(calls[0]?.headers['x-api-key'], 'k');
+  assert.deepEqual(lanes.map((lane) => lane.agent), ['agent_1']);
+});
+
+test('a door send posts text to /bridges/<lane>/send with encoded segments', async () => {
+  const { connector, calls } = options(() =>
+    json({ lane: 'org_1|dept_1|team_1|role_1|agent_1', delivered: true, channel: 'lane:agent_1' }),
+  );
+  const result = await connector.sendLane(['org_1', 'dept 1', 'team_1', 'role_1', 'agent_1'], 'hello', {
+    author: 'bridgestruct',
+  });
+  assert.equal(
+    calls[0]?.url,
+    'http://vant.test/bridges/org_1/dept%201/team_1/role_1/agent_1/send',
+  );
+  assert.equal(calls[0]?.method, 'POST');
+  assert.equal(calls[0]?.headers['x-api-key'], 'k');
+  assert.deepEqual(JSON.parse(calls[0]?.body ?? '{}'), { text: 'hello', author: 'bridgestruct' });
+  assert.equal(result.delivered, true);
+  assert.equal(result.channel, 'lane:agent_1');
+});
+
+test('a door start posts the spawn request to /bridges/<lane>/start', async () => {
+  const { connector, calls } = options(() =>
+    json({ lane: 'org_1|dept_1|team_1|role_1', agent: { id: 'agent_2', name: 'vant-child' } }),
+  );
+  const result = await connector.startLane(['org_1', 'dept_1', 'team_1', 'role_1'], { name: 'vant-child' });
+  assert.equal(calls[0]?.url, 'http://vant.test/bridges/org_1/dept_1/team_1/role_1/start');
+  assert.equal(calls[0]?.method, 'POST');
+  assert.equal(calls[0]?.headers['x-api-key'], 'k');
+  assert.deepEqual(JSON.parse(calls[0]?.body ?? '{}'), { name: 'vant-child' });
+  assert.equal(result.agent?.id, 'agent_2');
+});
+
+test('a 429 ESCROW_DENIED keeps its code as a budget refusal, not a rate limit', async () => {
+  const { connector } = options(() =>
+    json({ error: 'request budget is exhausted', code: 'ESCROW_DENIED' }, 429),
+  );
+  await assert.rejects(connector.sendLane(['org_1'], 'hello'), (error: unknown) => {
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error instanceof RateLimitError, false);
+    assert.equal(error.code, 'ESCROW_DENIED');
+    assert.equal(error.status, 429);
+    assert.match(error.message, /budget is exhausted/);
+    return true;
+  });
+});
+
+test('a door refusal keeps Vant’s 403 code, and the key is redacted from its message', async () => {
+  const secret = 'vant-secret-key-123';
+  const mocked = mockFetch(() =>
+    json(
+      { error: `Sandbox: capability not allowed - canWrite is false (key ${secret} was seen)`, code: 'CAPABILITY_NOT_ALLOWED' },
+      403,
+    ),
+  );
+  const connector = createVantHttp({ baseUrl: 'http://vant.test', apiKey: secret, fetch: mocked.fetch });
+  await assert.rejects(connector.sendLane(['org_1'], 'hello'), (error: unknown) => {
+    assert.ok(error instanceof BridgeError);
+    assert.equal(error.code, 'CAPABILITY_NOT_ALLOWED');
+    assert.equal(error.status, 403);
+    assert.equal(error.message.includes(secret), false);
+    assert.match(error.message, /redacted/i);
+    return true;
+  });
+});
