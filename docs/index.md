@@ -692,7 +692,7 @@ bridgestruct --version
 
 `send` adds a follow-up to the same conversation. `start` creates a new one, so
 it is for new work only. `delegate` runs a task in a child conversation, natively
-or in the pool (see [Delegating work](delegate.md)). `last` prints the most recent messages and the final
+or in the pool (see [Delegating work](/bridgestruct/delegate/)). `last` prints the most recent messages and the final
 answer, then the state line. `follow` prints messages as they arrive until
 Ctrl-C or `--max`, and prints the state line when a heartbeat reports one.
 
