@@ -7,13 +7,20 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-31
+
+### Changed
+- **coreforge `^1.11.4`, and the lane re-rendered from it**: the publish lane now packs the tarball and runs the pack ladder against those bytes *before* `npm publish` - the forbidden suffixes, the `files` set, the identity, the consumer probes and the bin's `--version` - so the two defects `1.0.0` shipped (38 `dist/**/*.js.map` files and an `exports` map with no `require` condition) are refused before a version can become immutable. `publish.yml` was re-rendered by `coreforge publish declare`, and the lane's own `node-version: '24'` pin was re-applied in both jobs after the re-render (the tool writes `'22'`).
+- The docs and the landing say what the registry serves: `1.0.1` is the build to use, with no `.map` files and a root export that answers `require`, and `1.0.0` could not be re-verified or re-cut.
+
 ### Fixed
 
 - The published tarball carries no source maps, and `require('bridgestruct')`
   resolves. `1.0.0` shipped 38 `dist/**/*.js.map` files and an `exports` map with
-  no `require` condition; the publish lane's pack ladder refuses both, and it
-  reads the tarball only after the version is immutable. The build no longer
-  emits maps, and `exports["."]` gains a `require` condition beside `import`.
+  no `require` condition; the publish lane's pack ladder refuses both, and at
+  `1.0.0` it read the tarball only after the version was immutable. The build no
+  longer emits maps, and `exports["."]` gains a `require` condition beside
+  `import`.
 
 ## [1.0.0] - 2026-12-31
 

@@ -840,16 +840,7 @@ events, send one follow-up) is the owner's to run with a real key.
 
 ## The build to use
 
-`1.0.1` is the build to use. `1.0.0` is what npm serves today, and its CLI runs,
-but its tarball carries two defects the publish ladder refuses: 38
-`dist/**/*.js.map` files, and an `exports` map with no `require` condition, so
-`require('bridgestruct')` fails against it. A published version is immutable, so
-`1.0.0` could not be re-verified or re-cut. The fix is
-[#39](https://github.com/dhaupin/bridgestruct/pull/39) - the build emits no maps,
-and `exports["."]` gains a `require` condition beside `import` - and it lands in
-`1.0.1`. The ladder refuses both, but the coreforge this tree pins reads the
-tarball only after the version is immutable, which is why `1.0.0` shipped with
-them.
+`1.0.1` is what npm serves today, and it is the good build: the tarball carries no `.map` files, and the root export answers `require` as well as `import`. `1.0.0` shipped 38 `dist/**/*.js.map` files and an `exports` map with no `require` condition, so `require('bridgestruct')` failed against it. A published version is immutable, so `1.0.0` could not be re-verified or re-cut; the fix is [#39](https://github.com/dhaupin/bridgestruct/pull/39) - the build emits no maps, and `exports["."]` gains a `require` condition beside `import` - and `1.0.1` is the version that carries it. The ladder that refuses both defects now runs before the upload rather than after it (coreforge 1.11.4, pinned in this tree), so a tarball with either one is refused before it can become a version.
 
 ## Not in this version
 
