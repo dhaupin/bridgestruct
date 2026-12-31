@@ -52,6 +52,10 @@ export function refusalReason(service: string, mode: DeliveryMode): string {
   return `${service} is mid-turn and whenBusy is 'error', so nothing was sent; it ${MODE_WORDS[mode]}`;
 }
 
+/** What a caller is told when it sends into a running turn. */
+export const MIDSTREAM_WARNING =
+  'the lane is running, so this midstream delivery may be recorded without starting a turn; check the lane state and send again if it stays idle';
+
 /**
  * A failure worth parking instead of dropping. A rate limit, a dropped
  * connection and a 5xx may all succeed later; a capability or usage error never

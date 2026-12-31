@@ -68,8 +68,10 @@ export type DeliveryMode = 'midstream' | 'queued' | 'none';
  * - `inject`: the message goes into the running turn. A service that cannot do
  *   that refuses, naming itself; it never queues silently.
  * - `error`: send nothing and report the refusal, so the caller can retry later.
+ * - `wait`: wait for the running turn to end and the lane to become idle, then
+ *   deliver and resume it.
  */
-export type BusyPolicy = 'inject' | 'queue' | 'error';
+export type BusyPolicy = 'inject' | 'queue' | 'error' | 'wait';
 
 export interface SendOptions {
   /** What to do when the agent is mid-turn. Default `queue`. */
@@ -203,6 +205,17 @@ export interface SendResult {
   readonly resumed?: boolean;
   /** How long the wait lasted, in ms. Absent when the bridge did not wait. */
   readonly waitedMs?: number;
+  /**
+   * A plain warning for the caller, for example that a midstream delivery may
+   * be recorded without starting a turn.
+   */
+  readonly warning?: string;
+  /**
+   * `true` when the send is known to have started or continued a turn.
+   * `false` when the text was accepted but no turn was seen; the caller can
+   * look at the lane state and send again as a good-faith try.
+   */
+  readonly started?: boolean;
 }
 
 /**
