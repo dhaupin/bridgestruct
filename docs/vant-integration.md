@@ -84,6 +84,46 @@ A Vant team is a real roster, and the pool is a set of conversations that can ta
 
 `poolAdmits` needs all four layers - `lane`, `role`, `repo`, `busy` - and names every missing one in one refusal. An unknown busy state blocks: `null` is not `idle`. A pooled result comes back as a receipt carrying the lane, roles and repository that admitted it, because an answer without them is an answer from nowhere.
 
+## The door Vant can serve
+
+This library serves a lane door from `src/srv/vant.ts`. Vant can serve the same
+door from its own server, and that change landed in
+[`dhaupin/vant#881`](https://github.com/dhaupin/vant/pull/881) - **merged into
+Vant's `axolotl` line on 2026-12-31, so an install tracking that line serves the
+door today; a published release that carries it is still pending.** The
+in-process connector keeps its authority, and the HTTP connector gains a
+contract to read instead of a row to hard-code.
+
+What the door publishes:
+
+| Route | What it answers |
+|---|---|
+| `GET /bridges` | the orgchart roster, plus the shared contract |
+| `GET /bridges/capabilities` | the contract alone |
+| `GET /bridges/<lane>` | one lane: members, roles, live state |
+| `GET /bridges/<lane>/read` | the lane's transcript |
+| `POST /bridges/<lane>/send` | a message into the lane's channel |
+| `POST /bridges/<lane>/start` | an agent in the lane (needs `canSpawn`) |
+
+The contract is the part worth reading: Vant publishes `tr/1` with `av: 2` and
+the frozen profile bounds (`maxSteps 512`, `maxBytes 524288`, `onExpire
+refuse`) **from `lib/traveler.js`**, so a reader gets the same numbers the
+envelope is verified with. Two differences from this library's door, both
+deliberate and both named there:
+
+- `GET /capabilities` is `GET /bridges/capabilities` in Vant, because Vant's
+  root namespace is its own (`/health`, `/mcp`, `/islands`, `/call`) and a lane
+  door does not get to add a root name. `capabilities` is therefore a reserved
+  first segment.
+- A lane in a URL is `/org/dept/team/role/agent`, not one segment. VAF refuses
+  a literal `|` in a URL, so the value form and the path form are two encodings
+  of one address, parsed by the same bounds.
+
+The door takes **ids**, not names: it filters assignments on their raw fields
+and checks no parentage. `resolveLanePath` is still the resolver - it
+accepts a name or an id, refuses an ambiguous name and refuses a lane that is
+not under the level named above it. A caller holding names resolves first.
+
 ## What to configure
 
 ```sh
