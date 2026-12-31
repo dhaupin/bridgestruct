@@ -22,6 +22,12 @@
     url: /delegate/
   - title: Connectors
     url: /connectors/
+  - title: Vant lanes
+    url: /vant-lane/
+  - title: Travellers
+    url: /traveller/
+  - title: Vant integration
+    url: /vant-integration/
   - title: App integrations
     url: /apps/
   - title: Publish and release

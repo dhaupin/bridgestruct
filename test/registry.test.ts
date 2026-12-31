@@ -31,8 +31,24 @@ test('openhands is implemented, declares every capability and polls for inbound'
   });
 });
 
+test('vant is implemented, in-process, and starts a child through its own spawn', () => {
+  const bridge = getBridge('vant', { env: {}, homedir: tmpHome(), warn: quiet });
+  assert.equal(bridge.name, 'vant');
+  assert.equal(bridge.implemented, true);
+  assert.equal(bridge.inbound, 'none');
+  assert.equal(bridge.delivery, 'midstream');
+  assert.equal(bridge.subagents, 'native');
+  assert.deepEqual(bridge.capabilities, {
+    list: true,
+    read: true,
+    send: true,
+    start: true,
+    status: true,
+  });
+});
+
 test('the empty slots declare no capabilities, no inbound path and throw UnsupportedError', async () => {
-  for (const name of ['freebuff', 'vant', 'kilo-cloud']) {
+  for (const name of ['freebuff', 'kilo-cloud']) {
     const bridge = getBridge(name, { env: {}, homedir: tmpHome(), warn: quiet });
     assert.equal(bridge.name, name);
     assert.equal(bridge.implemented, false);

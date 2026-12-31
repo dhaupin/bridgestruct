@@ -61,6 +61,14 @@ outbox). `bin` is `dist/srv/cli.js`.
 Adding a service: one adapter file plus one line in `REGISTRY`
 (`src/registry.ts`), and a connector if the service has endpoints.
 
+Vant is the worked example of a service that is not a REST API: the adapter
+(`src/adapters/vant.ts`) is shared by two connectors (in-process and over
+`POST /call`), the door at `src/srv/vant.ts` exposes it, and the lane model
+(`src/services/vant-lane.ts`), the traveller packet
+(`src/services/traveller.ts`) and the pool gate (`src/services/vant-pool.ts`)
+carry the domain. `src/srv/` still holds no domain logic: the door is routing,
+auth and status codes only.
+
 ## Invariants
 
 - A key leaves the process in exactly one place: `CapabilityGate.keyFor`. A
@@ -90,8 +98,36 @@ Adding a service: one adapter file plus one line in `REGISTRY`
 - No timer survives `Subscription.close()`.
 - Redaction runs before anything is printed, and message text is redacted when it
   is mapped.
-- No endpoints are invented for Freebuff, Vant or Kilo Cloud. Their slots
-  declare no capabilities.
+- No endpoints are invented for Freebuff or Kilo Cloud. Their slots declare no
+  capabilities.
+- **Vant is authorised by its sandbox, not a key.** `createInProcessVant` checks
+  `canRead`/`canWrite`/`canSpawn` *before* the call, so a withheld capability
+  refuses with `E_SANDBOX` naming the fix and no write half-happens; when Vant
+  refuses anyway its own code survives (`CAPABILITY_NOT_ALLOWED` from the bus,
+  `E_SANDBOX` from the orgchart - two modules, two words, both true). In-process
+  Vant never asks the gate for a key, and `getBridge('vant')` must stay lazy:
+  `listBridgeNames()` constructs every bridge.
+- **The lane tree is Vant's parent fields, read as they are.** `dept.org`,
+  `team.dept`, `role.team`, and the agent's placement in `_assignments`; an
+  agent with no team is left out rather than guessed into the org. Names become
+  ids exactly once, in `resolveLanePath`; everything below it speaks ids.
+- **Vant's bus has no turn, so the adapter says `delivered`.** A send is
+  appended to the channel and published at once; reporting `queued` would claim
+  a boundary that does not exist. `whenBusy: 'error'` is still honoured against
+  the state Vant reports.
+- **Vant's `native` delegation is real, and its worktree refusal is too.**
+  `agents.spawn` takes a `parent` and mints parent ∩ request, so the attenuation
+  is Vant's own; it has no worktree, so `isolation: 'worktree'` refuses by name
+  instead of running shared. Do not turn that refusal into a fallback.
+- **The orgchart has no HTTP tool.** Vant's server is `GET /health` and
+  `POST /call` only, and `/call` is tiered (core/extended/admin). An unexposed
+  tool answers exactly as an unknown one, so the connector says it cannot tell
+  them apart. Over HTTP a lane is an agent; the tree comes from the in-process
+  connector or not at all.
+- **A pooled action needs all four layers.** `poolAdmits` requires `lane`,
+  `role`, `repo` and `busy`, and names every missing one in a single refusal. An
+  unknown busy state blocks: `null` is not `idle`. A pooled result carries a
+  receipt naming the lane, roles and repository that admitted it.
 - Only OpenHands receives today, by polling. No webhook receiver exists; the
   seam is `src/services/inbound.ts`.
 

@@ -15,10 +15,12 @@ bridgestruct is a small TypeScript library and CLI. Each adapter turns one cloud
 | --- | --- | --- | --- |
 | OpenHands Cloud | `src/adapters/openhands.ts` | `poll` | Implemented and tested |
 | Freebuff | `src/adapters/freebuff.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
-| Vant | `src/adapters/vant.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
+| Vant | `src/adapters/vant.ts` | `none` | Implemented in-process: lanes, memory, the bus, and Vant's own attenuated spawn. |
 | Kilo Cloud | `src/adapters/kilo-cloud.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
 
-The three empty adapters declare no capabilities, so the capability gate never releases their key, and every method throws `UnsupportedError`. They contain no endpoints, because no API contract has been verified for them.
+The two empty adapters declare no capabilities, so the capability gate never releases their key, and every method throws `UnsupportedError`. They contain no endpoints, because no API contract has been verified for them.
+
+Vant is different in kind: it is an agent OS with an orgchart, so a lane is a conversation and the adapter runs inside the Vant process, authorised by Vant's sandbox rather than a key. See [Vant integration](https://docs.creadev.org/bridgestruct/vant-integration/).
 
 Only OpenHands receives inbound messages today, and it does that by polling. No service has a webhook receiver in this version; `src/services/inbound.ts` is the seam one would plug into.
 
