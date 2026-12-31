@@ -585,6 +585,7 @@ export function createOpenHandsBridge(
     capabilities: CAPABILITIES,
     inbound: 'poll',
     delivery: DELIVERY,
+    subagents: 'native',
     list,
     read,
     send,

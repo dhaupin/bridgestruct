@@ -75,6 +75,7 @@ function createScriptedService(
     capabilities: ALL,
     inbound: 'poll',
     delivery: 'midstream',
+    subagents: 'none',
     async list() {
       return [];
     },
@@ -150,6 +151,7 @@ function createEmptySlot(name: string): Bridge {
     capabilities: NONE,
     inbound: 'none',
     delivery: 'none',
+    subagents: 'none',
     list: async () => fail(),
     read: async () => fail(),
     send: async () => fail(),
