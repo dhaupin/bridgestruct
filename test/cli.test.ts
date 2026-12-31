@@ -76,7 +76,10 @@ test('services lists every adapter, its inbound path and which are not implement
     out[1],
     'freebuff | not implemented yet | configured: no | capabilities: none | inbound: none | delivery: none | subagents: none',
   );
-  assert.match(out[2] ?? '', /^vant \| not implemented yet/);
+  assert.equal(
+    out[2],
+    'vant | implemented | configured: no | capabilities: list, read, send, start, status | inbound: none | delivery: midstream | subagents: native',
+  );
   assert.match(out[3] ?? '', /^kilo-cloud \| not implemented yet/);
 });
 

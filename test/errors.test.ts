@@ -44,19 +44,19 @@ test('a route to a service that declares nothing is a CapabilityError, before an
   const router = createRouter({
     bridges: {
       openhands: getBridge('openhands', { env: { BRIDGESTRUCT_OPENHANDS_KEY: 'k' }, homedir: tmpHome() }),
-      vant: getBridge('vant', { env: {}, homedir: tmpHome(), warn: () => {} }),
+      'kilo-cloud': getBridge('kilo-cloud', { env: {}, homedir: tmpHome(), warn: () => {} }),
     },
   });
   const error = await thrown(() =>
     router.forwardOnce({
       from: { service: 'openhands', conversationId: 'a' },
-      to: { service: 'vant', conversationId: 'b' },
+      to: { service: 'kilo-cloud', conversationId: 'b' },
     }),
   );
 
   assert.ok(error instanceof CapabilityError);
   assert.equal(error.code, 'capability');
-  assert.match(error.message, /vant.*"send" capability/);
+  assert.match(error.message, /kilo-cloud.*"send" capability/);
 });
 
 test('an adapter with no contract behind it is an UnsupportedError that names the key', async () => {

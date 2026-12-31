@@ -7,6 +7,53 @@ export type { UnimplementedSpec } from './adapters/unimplemented.ts';
 export { createHttpClient } from './connectors/http.ts';
 export type { HttpClient, HttpClientOptions, HttpRequest } from './connectors/http.ts';
 export { createOpenHandsConnector } from './connectors/openhands.ts';
+export {
+  VantMissingError,
+  VantSandboxError,
+  createInProcessVant,
+  loadVantModules,
+} from './connectors/vant.ts';
+export { createVantHttp } from './connectors/vant-http.ts';
+export type { VantHttp, VantHttpOptions, VantToolCall } from './connectors/vant-http.ts';
+export { createVantDoor } from './srv/vant.ts';
+export {
+  POOL_LAYERS,
+  poolAdmits,
+  poolReceipt,
+  poolRoster,
+  requirePoolAdmission,
+} from './services/vant-pool.ts';
+export type {
+  PoolAdmission,
+  PoolDecision,
+  PoolLayer,
+  PoolReceipt,
+  PoolRefusal,
+  PoolRequest,
+  ReceiptInput,
+  RosterEntry,
+} from './services/vant-pool.ts';
+export type {
+  DoorAuth,
+  DoorRequest,
+  DoorResponse,
+  SessionPayload,
+  VantDoorOptions,
+} from './srv/vant.ts';
+export type {
+  VantAgentsPort,
+  VantAssignment,
+  VantBrainPort,
+  VantInProcess,
+  VantMessageRecord,
+  VantMsgPort,
+  VantOrgRecord,
+  VantPort,
+  VantSandboxPort,
+  VantScope,
+  VantSpawnInput,
+  VantTeamsPort,
+} from './connectors/vant.ts';
 export type {
   EventPage,
   EventQuery,
@@ -31,6 +78,39 @@ export { buildBrief } from './services/brief.ts';
 export { createDelegator, delegate, isNativeFallback } from './services/delegate.ts';
 export type { Delegator, DelegatorOptions } from './services/delegate.ts';
 export { sandboxAlive, sandboxGone } from './services/sandbox.ts';
+export {
+  DENY_ALL,
+  LANE_PERMISSIONS,
+  lanePolicyFrom,
+  LaneError,
+  describeLanePath,
+  laneAllows,
+  laneMembers,
+  layeredRoles,
+  resolveLanePath,
+} from './services/vant-lane.ts';
+export type { Lane, LaneKind, LanePath, LanePermission, LanePolicy, LaneRef, LaneTree } from './services/vant-lane.ts';
+export {
+  LEASE_TTL_MS,
+  TRAVELLER_KNOWN,
+  TRAVELLER_PROFILES,
+  TRAVELLER_VERSION,
+  TravellerError,
+  assertOwnerLine,
+  checkTravellerBounds,
+  claimTraveller,
+  describeTraveller,
+  travellerPolicyOf,
+  travellerProfile,
+} from './services/traveller.ts';
+export type {
+  EffectiveTravellerPolicy,
+  LeaseRequest,
+  TravellerLease,
+  TravellerPacket,
+  TravellerPolicy,
+  TravellerProfile,
+} from './services/traveller.ts';
 export { cursorFilePath, queueDirPath, stateDir } from './paths.ts';
 export { createOutbox } from './services/outbox.ts';
 export { busyPolicyFor, createRouter, routeKey } from './services/router.ts';
