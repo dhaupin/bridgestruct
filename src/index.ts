@@ -128,6 +128,7 @@ export type {
   Actions,
   Budget,
   CheckpointId,
+  DelegateAction,
   Plan,
   PlanCheckpoint,
   PlanCost,

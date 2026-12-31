@@ -22,8 +22,14 @@ import type {
   BridgeCapability,
   BusyPolicy,
   CapabilityGate,
+  Clock,
+  DelegateInput,
+  DelegatePath,
+  DelegatePolicy,
   DeliveryOutcome,
 } from '../types.ts';
+import { createDelegator } from './delegate.ts';
+import type { Delegator } from './delegate.ts';
 import {
   TravellerError,
   checkTravellerBounds,
@@ -45,6 +51,7 @@ export const PLAN_REFUSALS = Object.freeze({
   E_SERVICE_UNKNOWN: 'the service is not one this library serves',
   E_SERVICE_UNIMPLEMENTED: 'the service is a declared slot with no adapter',
   E_CAPABILITY: 'the adapter does not declare the capability this action needs',
+  E_SUBAGENTS: 'the adapter declares no way to run a child conversation',
   E_KEY: 'no key is available, or the gate withholds it for this call',
   E_TRAVELLER: 'the traveller packet is malformed or past its bounds',
   E_LEASE: 'the packet is leased to another holder, or its owner is not the packet owner',
@@ -123,12 +130,31 @@ export interface ReadAction {
   readonly capability?: BridgeCapability;
 }
 
-export type Action = SendAction | StartAction | ReadAction;
+/**
+ * A delegation: one task in a child conversation. It is the action that spends
+ * the most - a sandbox, a model, a wall clock - so it is planned like a send.
+ */
+export interface DelegateAction {
+  readonly kind: 'delegate';
+  readonly service: string;
+  /** The brief. Use `buildBrief` so it is self-contained. */
+  readonly task: string;
+  /** A stable title. The pool reuses a conversation with this exact title. */
+  readonly title?: string;
+  readonly repository?: string;
+  readonly isolation?: 'worktree' | 'shared';
+  readonly policy?: DelegatePolicy;
+  readonly parentId?: string;
+  readonly context?: ActionContext;
+}
+
+export type Action = SendAction | StartAction | ReadAction | DelegateAction;
 
 export type PlanTarget =
   | { readonly conversationId: string }
   | { readonly repository: string | null }
-  | { readonly verb: ReadAction['verb'] };
+  | { readonly verb: ReadAction['verb'] }
+  | { readonly child: { readonly title: string | null; readonly repository: string | null } };
 
 export type CheckpointId =
   | 'input'
@@ -196,6 +222,16 @@ export interface Plan {
     readonly message: string | null;
     readonly whenBusy: BusyPolicy | null;
     readonly repository: string | null;
+    /** A delegation's child: which path, which title, and whether it may reuse. */
+    readonly child: {
+      readonly title: string | null;
+      readonly repository: string | null;
+      readonly isolation: 'worktree' | 'shared' | null;
+      readonly policy: DelegatePolicy;
+      readonly path: DelegatePath;
+      readonly mayFallBack: boolean;
+      readonly reuse: 'unknown until the pool reads its titles';
+    } | null;
   };
   readonly traveller: {
     readonly label: string;
@@ -214,7 +250,7 @@ export interface Plan {
   readonly dryRun: true;
 }
 
-export type ReceiptOutcome = 'sent' | 'started' | 'refused' | 'failed' | 'cancelled';
+export type ReceiptOutcome = 'sent' | 'started' | 'delegated' | 'refused' | 'failed' | 'cancelled';
 
 /**
  * What one commit left behind. A receipt names the layers that let the action
@@ -237,6 +273,12 @@ export interface Receipt {
   readonly error?: { readonly code: string; readonly message: string };
   readonly at: string;
   readonly durationMs: number;
+  /**
+   * Whether the same action may return this row instead of acting again. A send
+   * or a start is replayable; a delegation is recorded but not replayed, because
+   * the pool decides by title whether a second run reuses the child or makes one.
+   */
+  readonly replayable?: boolean;
   /** The provider's answer, kept so a replay can return the original result. */
   readonly result?: unknown;
 }
@@ -254,8 +296,12 @@ export interface ActionDeps {
   readonly gate?: CapabilityGate;
   /** Where receipts land. Default: memory, so a plan writes nothing anywhere. */
   readonly ledger?: ReceiptLedger;
+  /** The delegation seam. Default one over `bridge`, with the same clock. */
+  readonly delegator?: Delegator;
   /** Time. Default the system clock. */
   readonly now?: () => number;
+  /** The clock a default delegator polls with. Default the system clock. */
+  readonly clock?: Clock;
 }
 
 export type RunResult =
@@ -298,7 +344,17 @@ export function actionKey(action: Action): string {
       ? ['send', action.service, action.conversationId, action.message, action.whenBusy ?? 'queue']
       : action.kind === 'start'
         ? ['start', action.service, action.repository ?? '-', action.message]
-        : ['read', action.service, action.verb, action.conversationId ?? '-'];
+        : action.kind === 'delegate'
+          ? [
+              'delegate',
+              action.service,
+              action.title ?? '-',
+              action.repository ?? '-',
+              action.isolation ?? '-',
+              action.policy ?? 'auto',
+              action.task,
+            ]
+          : ['read', action.service, action.verb, action.conversationId ?? '-'];
   const text = parts.map((part) => `${part.length}:${part}`).join('|');
   let hash = 0xcbf29ce484222325n;
   for (let index = 0; index < text.length; index += 1) {
@@ -320,7 +376,7 @@ export function utf8Bytes(text: string): number {
 
 function capabilityFor(action: Action): BridgeCapability {
   if (action.kind === 'send') return 'send';
-  if (action.kind === 'start') return 'start';
+  if (action.kind === 'start' || action.kind === 'delegate') return 'start';
   return action.capability ?? (action.verb === 'status' ? 'status' : 'read');
 }
 
@@ -333,11 +389,70 @@ function contextOf(action: Action): ActionContext {
 }
 
 function permissionFor(action: Action): string {
-  return action.kind === 'start' ? 'lane:spawn' : 'lane:send';
+  return action.kind === 'start' || action.kind === 'delegate' ? 'lane:spawn' : 'lane:send';
+}
+
+interface PathDecision {
+  readonly path: DelegatePath;
+  readonly mayFallBack: boolean;
+  readonly ok: boolean;
+  readonly code?: PlanRefusalCode;
+  readonly reason: string;
+}
+
+/**
+ * Which path a delegation would take, decided from what the adapter declares and
+ * nothing else. `auto` prefers a native child and says whether it may fall back,
+ * because a fallback needs the pool's two capabilities as well.
+ */
+function delegatePathFor(action: DelegateAction, bridge: Bridge): PathDecision {
+  const policy = action.policy ?? 'auto';
+  const native = bridge.subagents === 'native';
+  const pool = bridge.capabilities.start && bridge.capabilities.send;
+  if (policy === 'native') {
+    return native
+      ? { path: 'native', mayFallBack: false, ok: true, reason: `${bridge.name} launches a native child` }
+      : {
+          path: 'native',
+          mayFallBack: false,
+          ok: false,
+          code: 'E_SUBAGENTS',
+          reason: `${bridge.name} declares subagents "${bridge.subagents}", so policy "native" has no child to launch`,
+        };
+  }
+  if (policy === 'pool') {
+    return pool
+      ? { path: 'pool', mayFallBack: false, ok: true, reason: `${bridge.name} runs the child as its own conversation` }
+      : {
+          path: 'pool',
+          mayFallBack: false,
+          ok: false,
+          code: 'E_CAPABILITY',
+          reason: `${bridge.name} cannot run a pooled child: it needs both "start" and "send"`,
+        };
+  }
+  if (native) {
+    return {
+      path: 'native',
+      mayFallBack: pool,
+      ok: true,
+      reason: `${bridge.name} launches a native child${pool ? ', with a pooled fallback' : ''}`,
+    };
+  }
+  if (pool) {
+    return { path: 'pool', mayFallBack: false, ok: true, reason: `${bridge.name} runs the child as its own conversation` };
+  }
+  return {
+    path: 'pool',
+    mayFallBack: false,
+    ok: false,
+    code: 'E_SUBAGENTS',
+    reason: `${bridge.name} can neither launch a child nor start a conversation`,
+  };
 }
 
 export function estimateOf(action: Action, traveller?: TravellerPacket): PlanEstimate {
-  const message = action.kind === 'read' ? '' : action.message;
+  const message = action.kind === 'read' ? '' : action.kind === 'delegate' ? action.task : action.message;
   const bytes = traveller
     ? utf8Bytes(message) + utf8Bytes(JSON.stringify(traveller.slots))
     : utf8Bytes(message);
@@ -346,7 +461,7 @@ export function estimateOf(action: Action, traveller?: TravellerPacket): PlanEst
     steps: writes ? 1 : 0,
     bytes,
     messages: writes ? 1 : 0,
-    opensConversation: action.kind === 'start',
+    opensConversation: action.kind === 'start' || action.kind === 'delegate',
     changes: writes,
   };
 }
@@ -416,6 +531,19 @@ function walk(action: Action, deps: ActionDeps, now: number): Walked {
       'input',
       action.repository ? `one conversation in ${action.repository}` : 'one conversation with no repository',
     );
+  } else if (action.kind === 'delegate') {
+    if (action.task.trim() === '') {
+      refuse('input', 'E_PLAN_INPUT', 'a delegation needs a task');
+      return done();
+    }
+    if (action.repository !== undefined && action.repository !== '' && !REPOSITORY.test(action.repository)) {
+      refuse('input', 'E_PLAN_INPUT', `a repository is owner/name, got ${JSON.stringify(action.repository)}`);
+      return done();
+    }
+    pass(
+      'input',
+      action.title ? `one child titled ${JSON.stringify(action.title)}` : 'one child with no title to reuse',
+    );
   } else {
     pass(
       'input',
@@ -430,16 +558,24 @@ function walk(action: Action, deps: ActionDeps, now: number): Walked {
   }
   pass('service', `${deps.bridge.name} is implemented`);
 
-  // capability: declared by the adapter
-  if (!deps.bridge.capabilities[capability]) {
+  // capability: declared by the adapter, or - for a child - by its path
+  const path = action.kind === 'delegate' ? delegatePathFor(action, deps.bridge) : undefined;
+  if (path) {
+    if (!path.ok) {
+      refuse('capability', path.code ?? 'E_CAPABILITY', path.reason);
+      return done();
+    }
+    pass('capability', path.reason);
+  } else if (!deps.bridge.capabilities[capability]) {
     refuse(
       'capability',
       'E_CAPABILITY',
       `${deps.bridge.name} does not declare the "${capability}" capability, so nothing would be sent`,
     );
     return done();
+  } else {
+    pass('capability', `${deps.bridge.name} declares "${capability}"`);
   }
-  pass('capability', `${deps.bridge.name} declares "${capability}"`);
 
   // grant: the gate's verdict, without a key leaving it
   // The gate is asked only for a capability the adapter declared: an
@@ -516,6 +652,8 @@ function walk(action: Action, deps: ActionDeps, now: number): Walked {
   // pool: the four layers, all at once
   if (!context.tree || !context.lane) {
     skip('pool', 'no lane on this action');
+  } else if (path && path.path === 'native' && !path.mayFallBack) {
+    skip('pool', 'a native child is not a pooled one');
   } else {
     const decision = poolAdmits({
       tree: context.tree,
@@ -634,11 +772,33 @@ export function createActions(deps: ActionDeps): Actions {
           ? { conversationId: action.conversationId }
           : action.kind === 'start'
             ? { repository: action.repository ?? null }
-            : { verb: action.verb },
+            : action.kind === 'delegate'
+              ? { child: { title: action.title ?? null, repository: action.repository ?? null } }
+              : { verb: action.verb },
       would: {
-        message: action.kind === 'read' ? null : action.message,
+        message:
+          action.kind === 'read' ? null : action.kind === 'delegate' ? action.task : action.message,
         whenBusy: action.kind === 'send' ? (action.whenBusy ?? 'queue') : null,
-        repository: action.kind === 'start' ? (action.repository ?? null) : (context.repository ?? null),
+        repository:
+          action.kind === 'start' || action.kind === 'delegate'
+            ? (action.repository ?? null)
+            : (context.repository ?? null),
+        child:
+          action.kind === 'delegate'
+            ? (() => {
+                const path = delegatePathFor(action, deps.bridge);
+                if (!path.ok) return null;
+                return {
+                  title: action.title ?? null,
+                  repository: action.repository ?? null,
+                  isolation: action.isolation ?? null,
+                  policy: action.policy ?? 'auto',
+                  path: path.path,
+                  mayFallBack: path.mayFallBack,
+                  reuse: 'unknown until the pool reads its titles' as const,
+                };
+              })()
+            : null,
       },
       traveller: walked.traveller,
       grant: walked.grant,
@@ -669,6 +829,7 @@ export function createActions(deps: ActionDeps): Actions {
       delivery?: DeliveryOutcome;
       conversationId?: string;
       error?: { code: string; message: string };
+      replayable?: boolean;
       result?: unknown;
     } = {},
   ): Receipt => ({
@@ -707,6 +868,43 @@ export function createActions(deps: ActionDeps): Actions {
 
     if (action.kind === 'read') {
       throw new UsageError(`a ${action.kind} changes nothing, so there is nothing to commit`);
+    }
+
+    if (action.kind === 'delegate') {
+      const delegator =
+        deps.delegator ??
+        createDelegator(deps.bridge, deps.clock ? { clock: deps.clock } : {});
+      const input: DelegateInput = {
+        task: action.task,
+        ...(action.title ? { title: action.title } : {}),
+        ...(action.repository ? { repository: action.repository } : {}),
+        ...(action.isolation ? { isolation: action.isolation } : {}),
+        ...(action.policy ? { policy: action.policy } : {}),
+        ...(action.parentId ? { parentId: action.parentId } : {}),
+      };
+      try {
+        const handle = await delegator.delegate(input);
+        const receipt = receiptFor(action, planned, 'delegated', startedAt, {
+          conversationId: handle.conversationId,
+          replayable: false,
+          result: {
+            path: handle.path,
+            service: handle.service,
+            conversationId: handle.conversationId,
+            ...(action.title ? { title: action.title } : {}),
+          },
+        });
+        await ledger.append(receipt);
+        return { plan: planned, dryRun: false, committed: true, reused: false, receipt, result: handle };
+      } catch (error) {
+        if (!(error instanceof BridgeError)) throw error;
+        const receipt = receiptFor(action, planned, signal?.aborted ? 'cancelled' : 'failed', startedAt, {
+          error: { code: error.code, message: error.message },
+          replayable: false,
+        });
+        await ledger.append(receipt);
+        return { plan: planned, dryRun: false, committed: false, reused: false, receipt };
+      }
     }
 
     try {
@@ -760,7 +958,7 @@ export function createActions(deps: ActionDeps): Actions {
         return { plan: planned, dryRun: true, committed: false, reused: false };
       }
       const done = await ledger.find(planned.idempotencyKey);
-      if (done) {
+      if (done && done.replayable !== false) {
         return {
           plan: planned,
           dryRun: false,

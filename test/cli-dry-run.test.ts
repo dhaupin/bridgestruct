@@ -254,6 +254,71 @@ test('a route to a service with no adapter refuses at the plan', async () => {
   assert.equal(((plan.to as Record<string, unknown>).refusal as Record<string, unknown>).code, 'E_SERVICE_UNIMPLEMENTED');
 });
 
+test('delegate --dry-run plans the child and starts nothing', async () => {
+  const { fetch, calls } = mockFetch(never);
+  const { code, out } = await run(
+    ['openhands', 'delegate', 'Run the site check.', '--title=site-check', '--repo=dhaupin/bridgestruct', '--dry-run'],
+    { fetch },
+  );
+  assert.equal(code, 0);
+  assert.equal(calls.length, 0, 'a dry delegation made a request');
+  const plan = planOf(out);
+  assert.equal(plan.action, 'delegate');
+  const child = (plan.would as Record<string, unknown>).child as Record<string, unknown>;
+  assert.equal(child.title, 'site-check');
+  assert.equal(child.repository, 'dhaupin/bridgestruct');
+  // OpenHands declares a native child and the pool beneath it.
+  assert.equal(child.path, 'native');
+  assert.equal(child.mayFallBack, true);
+  assert.equal((plan.estimate as Record<string, unknown>).opensConversation, true);
+});
+
+test('delegate refuses a policy and an isolation it does not know', async () => {
+  const { fetch } = mockFetch(never);
+  const badPolicy = await run(['openhands', 'delegate', 'go', '--policy=fast', '--dry-run'], { fetch });
+  assert.equal(badPolicy.code, 2);
+  assert.match(badPolicy.err.join('\n'), /--policy must be native, pool or auto/);
+  const badIsolation = await run(['openhands', 'delegate', 'go', '--isolation=vm', '--dry-run'], { fetch });
+  assert.equal(badIsolation.code, 2);
+  assert.match(badIsolation.err.join('\n'), /--isolation must be worktree or shared/);
+});
+
+test('delegate needs a task and a repository in owner/name form', async () => {
+  const { fetch } = mockFetch(never);
+  const noTask = await run(['openhands', 'delegate', '--dry-run'], { fetch });
+  assert.equal(noTask.code, 2);
+  assert.match(noTask.err.join('\n'), /delegate needs a task/);
+  const badRepo = await run(['openhands', 'delegate', 'go', '--repo=nope', '--dry-run'], { fetch });
+  assert.equal(badRepo.code, 2);
+  assert.match(badRepo.err.join('\n'), /--repo is owner\/name/);
+});
+
+test('a committed delegation starts a pooled child and leaves a receipt', async () => {
+  const { fetch, calls } = mockFetch((call: Call) => {
+    if (call.url.includes('/app-conversations/search')) return json({ items: [] });
+    if (call.url.includes('/app-conversations') && call.method === 'POST') return json({ id: 'child-9' });
+    return json({ detail: 'unexpected' }, 500);
+  });
+  const { code, out, homedir } = await run(
+    ['openhands', 'delegate', 'Run the site check.', '--policy=pool', '--title=site-check'],
+    { fetch },
+  );
+  assert.equal(code, 0);
+  assert.match(out.join('\n'), /delegated to child-9 \(pool\)/);
+  const posts = calls.filter((call: Call) => call.method === 'POST');
+  assert.equal(posts.length, 1);
+  const ledger = path.join(homedir, '.config', 'bridgestruct', 'receipts.jsonl');
+  const rows = fs
+    .readFileSync(ledger, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.outcome, 'delegated');
+  assert.equal(rows[0]?.replayable, false);
+  assert.equal(rows[0]?.conversationId, 'child-9');
+});
+
 test('services --dry-run says it writes nothing', async () => {
   const { fetch, calls } = mockFetch(never);
   const { code, out } = await run(['services', '--dry-run'], { fetch });

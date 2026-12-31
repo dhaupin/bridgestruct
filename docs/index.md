@@ -108,7 +108,11 @@ service's answer at send time, and a provider may refuse at send time for a reas
 local check can see. `plan.would` and `plan.estimate` say what it would do; the commit
 says what it did.
 
-A commit leaves a receipt - `outcome` (`sent`, `started`, `refused`, `failed`,
+The actions that spend are planned: `send`, `start` and `delegate`. `cancel` has no
+plan, because there is no id to plan against until the child exists - it is a method
+on the handle you already hold.
+
+A commit leaves a receipt - `outcome` (`sent`, `started`, `delegated`, `refused`, `failed`,
 `cancelled`), the delivery, the traveller, the layers that admitted it, and never a
 key. `createFileLedger` appends one JSON line per attempt to `receipts.jsonl` beside
 `keys.json`. The same action twice is one commit: the second call finds the completed
@@ -679,6 +683,7 @@ bridgestruct openhands list [limit]
 bridgestruct openhands last <id> [count]
 bridgestruct openhands send <id> <message...> [--when=queue|inject|error]
 bridgestruct openhands start <repo|-> <message...>
+bridgestruct openhands delegate <task...> [--title=x] [--repo=owner/name] [--policy=native|pool|auto]
 bridgestruct openhands status <id>
 bridgestruct openhands follow <id> [--interval=ms] [--from=cursor] [--max=n]
 bridgestruct route <from> <from-id> <to> <to-id> [--once] [--interval=ms] [--intent=task|amendment]
@@ -686,7 +691,8 @@ bridgestruct --version
 ```
 
 `send` adds a follow-up to the same conversation. `start` creates a new one, so
-it is for new work only. `last` prints the most recent messages and the final
+it is for new work only. `delegate` runs a task in a child conversation, natively
+or in the pool (see [Delegating work](/bridgestruct/delegate/)). `last` prints the most recent messages and the final
 answer, then the state line. `follow` prints messages as they arrive until
 Ctrl-C or `--max`, and prints the state line when a heartbeat reports one.
 
