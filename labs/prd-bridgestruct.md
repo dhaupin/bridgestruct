@@ -484,6 +484,59 @@ reachability, one read and one cursor advance, and prints which of the five
 failed. **Trigger:** the first support question about a router that forwards
 nothing.
 
+### e. The task board as the work queue
+
+**Trigger:** a run has to be chosen rather than named - the first time someone
+wants bridgestruct to pick up work instead of relaying a conversation a person
+started.
+
+A bridge carries messages; the work those messages are about lives in
+`@creadev.org/tasks`, which every repo in this family keeps as a directory - one
+file per lane, a dated log, keys minted at allocation. The two meet at one verb:
+`creadev-tasks next --json` returns the rows a runner can start now and the rows
+still waiting, each with the blockers it waits on.
+
+The loop, and what each step already guarantees:
+
+```sh
+creadev-tasks next --claim runner-1              # take the first claimable row
+bridgestruct start --service openhands --task T052-PAY-EJ2DK
+# poll status/read until final, then
+creadev-tasks close T052-PAY-EJ2DK --link <conversation url>
+creadev-tasks log --title "T052 shipped" --body "..."
+```
+
+- **Ready is the board's word, not the runner's.** A row is claimable when it is
+  `todo`, unowned, and every blocker it names is `done`. A runner that
+  reimplemented that rule would disagree with the next runner about one row, and
+  the row is worked twice or never.
+- **The claim is atomic.** `next --claim` takes the same lock `claim` uses, so
+  two runners polling at once cannot both get it, and exits 1 when nothing is
+  claimable - which is a normal answer, not an error to retry.
+- **A dead run is recoverable.** A run that dies between claim and close leaves a
+  row in progress with no owner; `release <KEY> --status todo` puts it back.
+
+**The first runner is the assistant frame.** `@creadev.org/assistant` in
+appstruct claims its work this way: `runner.next()` asks the board for the next
+claimable row through `nextTasks`, takes the claim under the same lock `claim`
+uses, does the turn, and closes the row with a link to what it changed. It
+never decides readiness itself, so the board stays the one source of truth
+between two runners. That library needs `nextTasks` published from
+`@creadev.org/tasks` before `next()` works for a consumer; today it refuses by
+name instead of dying.
+
+What is still missing, named:
+
+- **No cursor.** The board is polled; there is no event stream, so a runner's
+  latency is its poll interval. Fine for a queue drained by hand, wrong for one
+  that has to react in seconds.
+- **No idempotency key on `start`.** A runner that claims, starts, and dies
+  before recording the conversation will start a second one on retry, and the
+  board cannot tell a retry from new work.
+- **Cross-repo blockers are strings.** `vant:T009-PAY-11111` in `blocked_by` is
+  accepted and never walked, so a runner that needs to know whether it is done
+  has to read the other store itself.
+
 ## 11. The repo is a site too
 
 coreforge owns the shell, the site at `bridgestruct.creadev.org`, the docs at
