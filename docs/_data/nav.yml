@@ -10,6 +10,15 @@
   - title: Overview
     url: /
 
+- title: About
+  items:
+  - title: Why a wire
+    url: /why/
+  - title: What it is
+    url: /what/
+  - title: How to put it to work
+    url: /how/
+
 - title: The shell
   items:
   - title: CLI

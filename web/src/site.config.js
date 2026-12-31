@@ -78,6 +78,21 @@ const site = {
       "group": "site"
     },
     {
+      "label": "Why",
+      "to": "/why",
+      "group": "site"
+    },
+    {
+      "label": "What",
+      "to": "/what",
+      "group": "site"
+    },
+    {
+      "label": "How",
+      "to": "/how",
+      "group": "site"
+    },
+    {
       "label": "Docs",
       "href": "https://docs.creadev.org/bridgestruct",
       "group": "out"
@@ -112,6 +127,33 @@ const site = {
       "meta": {
         "title": "bridgestruct - one call, or a full enterprise, on the same wire",
         "description": "Send a task as a Vant tr/1 traveller and get a receipt back, or run the same call inside an org with roles, teams, agents and leases."
+      }
+    },
+    {
+      "path": "/why",
+      "priority": "0.8",
+      "changefreq": "monthly",
+      "meta": {
+        "title": "Why a wire",
+        "description": "Three services can run the same task and none of them says what happened the same way. What that costs, and why one packet with adapters behind it is the answer."
+      }
+    },
+    {
+      "path": "/what",
+      "priority": "0.8",
+      "changefreq": "monthly",
+      "meta": {
+        "title": "What it is",
+        "description": "The parts: the bridge shape, the traveller as the one packet, the four layers that admit a call, the plan before every action, and pipestruct as the policy engine."
+      }
+    },
+    {
+      "path": "/how",
+      "priority": "0.8",
+      "changefreq": "monthly",
+      "meta": {
+        "title": "How to put it to work",
+        "description": "Install and key it, make one call with a receipt, plan before anything that spends, add the org only when you need it, and put policy where it belongs."
       }
     },
     {
