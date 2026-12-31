@@ -42,7 +42,7 @@ function planOf(out: readonly string[]): Record<string, unknown> {
   return JSON.parse(out.join('\n')) as Record<string, unknown>;
 }
 
-function conversation(): Record<string, unknown> {
+function conversation(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: CONV_ID,
     conversation_url: `https://app.all-hands.dev/api/v1/conversations/${CONV_ID}`,
@@ -50,6 +50,7 @@ function conversation(): Record<string, unknown> {
     execution_status: 'running',
     sandbox_status: 'running',
     title: 'Scale & Servers',
+    ...overrides,
   };
 }
 
@@ -157,11 +158,24 @@ test('a commit sends once, exits 0 and leaves a receipt', async () => {
   assert.equal(rows[0]?.delivery, 'queued');
 });
 
-test('the same send twice is one POST: the second says it was already sent', async () => {
-  const { fetch, calls } = mockFetch(() => json(conversation()));
+test('the same send twice is one POST when the first started a turn: the second says it was already sent', async () => {
+  let reads = 0;
+  const { fetch, calls } = mockFetch((call: Call) => {
+    if (call.method === 'POST') return json({ ok: true });
+    reads += 1;
+    // Idle before the send, then running: the first send resumed the lane.
+    if (reads === 1) {
+      return json([conversation({ execution_status: 'finished', sandbox_status: 'running' })]);
+    }
+    return json([conversation({ execution_status: 'running', sandbox_status: 'running' })]);
+  });
   const homedir = home();
-  const first = await run(['openhands', 'send', CONV_ID, 'same words'], { fetch, homedir });
-  const second = await run(['openhands', 'send', CONV_ID, 'same words'], { fetch, homedir });
+  const clock = {
+    now: () => 1_700_000_000_000,
+    sleep: async () => {},
+  };
+  const first = await run(['openhands', 'send', CONV_ID, 'same words'], { fetch, homedir, clock });
+  const second = await run(['openhands', 'send', CONV_ID, 'same words'], { fetch, homedir, clock });
   assert.equal(first.code, 0);
   assert.equal(second.code, 0);
   assert.equal(calls.filter((call: Call) => call.method === 'POST').length, 1);
