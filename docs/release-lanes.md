@@ -42,7 +42,9 @@ The lane on disk must be the lane the installed renderer produces. `coreforge pu
 
 ## Where this tree stands
 
-The tree is at `1.0.0` and nothing is tagged and nothing is published: the lane is armed on a `v*` tag, so a cut is a tag push the owner makes, not a merge. `0.9.0` is the version npm serves, and its installed CLI is a silent no-op - the entry guard compared `argv[1]` with `import.meta.url` and an installed `bin` is a symlink - so the CLI works from `1.0.0` onward. `release.refuseZero` is off in `site.config.js`, because this tree is past `0.x`.
+The tree is at `1.0.0` and it is cut: `v1.0.0` is tagged on `main`, npm serves `1.0.0` as `latest`, and the release carries the tarball the lane published. The lane is armed on a `v*` tag, so a cut is a tag push the owner makes, not a merge. `0.9.0` is no longer latest, and its installed CLI was a silent no-op - the entry guard compared `argv[1]` with `import.meta.url` and an installed `bin` is a symlink - so the CLI works from `1.0.0` onward. `release.refuseZero` is off in `site.config.js`, because this tree is past `0.x`.
+
+The `1.0.0` cut published and released; its verify leg is red on one rule, and the rule was right. The tarball carried 38 `dist/**/*.js.map` files (`.map` is a forbidden suffix, and `--allow` exempts the prefix rule only) and its `exports` map had no `require` condition, so the ladder's consumer probe could not load it. Both are fixed in the build since: the published build emits no maps, and the root export answers `require` beside `import`. The registry, the provenance and the release asset all passed, so what is on npm is the version that was tagged - a published version cannot be re-cut, so the fix rides the next one. The gap that let it through is named in `AGENTS.md`: the lane reads the tarball only after publishing, so the pack ladder has to be run against `npm pack` before the tag.
 
 ## What the gate refuses
 

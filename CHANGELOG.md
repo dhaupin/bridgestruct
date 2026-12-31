@@ -7,6 +7,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- The published tarball carries no source maps, and `require('bridgestruct')`
+  resolves. `1.0.0` shipped 38 `dist/**/*.js.map` files and an `exports` map with
+  no `require` condition; the publish lane's pack ladder refuses both, and it
+  reads the tarball only after the version is immutable. The build no longer
+  emits maps, and `exports["."]` gains a `require` condition beside `import`.
+
 ## [1.0.0] - 2026-12-31
 
 The first cut whose CLI runs, and the cut that names the family it belongs to:
