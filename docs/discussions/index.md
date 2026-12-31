@@ -22,6 +22,7 @@ One row per release post, newest first by version:
 
 | Post | Version | Live |
 | --- | --- | --- |
+| [Announcing bridgestruct v1.0.1](/bridgestruct/discussions/announcing-v1.0.1/) | 1.0.1 | 2026-12-31 on npm |
 | [Announcing bridgestruct v1.0.0](/bridgestruct/discussions/announcing-v1.0.0/) | 1.0.0 | 2026-12-31 on npm |
 | [Announcing bridgestruct v0.9.0](/bridgestruct/discussions/announcing-v0.9.0/) | 0.9.0 | 2026-12-30 on npm |
 | [Announcing bridgestruct v0.2.0](/bridgestruct/discussions/announcing-v0.2.0/) | 0.2.0 | staged - not on npm yet |

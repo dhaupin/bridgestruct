@@ -3,7 +3,7 @@ permalink: release-lanes/
 layout: default
 title: Publish and release, two lanes
 description: publish.yml publishes to the registries and mirrors what it shipped; the mirror can be re-run without touching the publish chain.
-version: 1.0.0
+version: 1.0.1
 ---
 
 # Publish and release, two lanes
@@ -16,7 +16,7 @@ The split exists because the two halves fail differently. A publish is irreversi
 
 - Triggered by the tag. The gate refuses a tag that disagrees with the packaged version, and refuses `0.x` only when the tree declares `release.refuseZero` - off by default, because most projects start at `0.x` and the old refusal was a family policy rather than a safety property. Every publisher is idempotent: a version the registry already serves is skipped, not republished.
 - Two properties a stamped site does not need and a real release lane cannot do without are declared, not hand-edited: `release.tagTrigger` arms the lane on `v*` tags and serializes cuts per ref (`concurrency`, never cancelled - a cut that dies halfway leaves a tag with no release object), and `release.environments` binds every publisher job to a GitHub environment (the dry-run leg rides the unprotected `dry-run` environment, so an approval rule cannot block a run that publishes nothing). The gate is named for the registry by default, and a tree whose trusted publisher is registered under another name says so with a map - `{ crates: 'crates-io' }` - because a mismatched name does not fail the render, it fails the OIDC exchange at the first cut. Both are off by default; a stamp with no publisher is `private: true` and should stay light. `coreforge publish declare --tag-trigger --environments` sets them, and a lane carrying either one is still fully rendered.
-- `npm pack --dry-run` runs before anything is minted. The battery proves the tree and `prepublishOnly` rides the publish, but neither shows the file list that is about to become immutable.
+- The tarball is judged before anything is minted. The publish job packs the package and runs the same ladder the verify leg runs (`verify-release --pack`) before the upload, so a source map that rides the pack, a `files` list that ships the wrong tree, or a root export with no `require` condition stops the run while the version is still unpublished. A published version is immutable, so a tarball found wrong afterwards cannot be fixed on the version that shipped - bridgestruct 1.0.0 carried 38 source maps and an import-only root export, and the ladder only read the tarball after the mint. The gate needs no registry and no published tag: it packs the tree, so it can refuse first. Its rules are rendered once and shared with the verify leg, so a cut cannot be judged by one set and reported by another.
 - Every probe reads the registry's status code, not the tool's exit status: `200` means this version is already served (skip), `404` means it is new (publish), and anything else - `403`, `429`, a `5xx` - stops the job with the code. A refusal read as "not served" is how a re-cut publishes over a version that is already there, and it is the same class of bug in both directions: crates.io refuses a client it does not recognise, so the crates probe and `verify-release` both name their client in a `User-Agent` and both treat a refusal as a refusal.
 - Every artifact is uploaded under a stable name, so the mirror needs no registry poll.
 - Its verify half is registry truth: the bytes the registry serves, compared against the registry's own published digest, plus completeness of the version's file set.
@@ -39,12 +39,6 @@ The split exists because the two halves fail differently. A publish is irreversi
 Re-running the mirror is the point of the split: `workflow_dispatch` re-runs the lane, the publish job skips a version the registry already serves, and the mirror re-attaches assets and rewrites notes - nothing in that run can mint a version. `release-notes` refuses an empty changelog section, not a wrong one, so a re-run after a changelog fix is the only way to land corrected notes.
 
 The lane on disk must be the lane the installed renderer produces. `coreforge publish declare --check` compares them and names the first differing line, so a hand-edited lane - or one rendered by an older version of the tool - cannot sit in a tree that claims to be at this version. Run it in CI after a pin bump; `publish declare` without `--check` rewrites the lane.
-
-## Where this tree stands
-
-The tree is at `1.0.0` and it is cut: `v1.0.0` is tagged on `main`, npm serves `1.0.0` as `latest`, and the release carries the tarball the lane published. The lane is armed on a `v*` tag, so a cut is a tag push the owner makes, not a merge. `0.9.0` is no longer latest, and its installed CLI was a silent no-op - the entry guard compared `argv[1]` with `import.meta.url` and an installed `bin` is a symlink - so the CLI works from `1.0.0` onward. `release.refuseZero` is off in `site.config.js`, because this tree is past `0.x`.
-
-The `1.0.0` cut published and released; its verify leg is red on one rule, and the rule was right. The tarball carried 38 `dist/**/*.js.map` files (`.map` is a forbidden suffix, and `--allow` exempts the prefix rule only) and its `exports` map had no `require` condition, so the ladder's consumer probe could not load it. Both are fixed in the build since: the published build emits no maps, and the root export answers `require` beside `import`. The registry, the provenance and the release asset all passed, so what is on npm is the version that was tagged - a published version cannot be re-cut, so the fix rides the next one. The gap that let it through is named in `AGENTS.md`: the lane reads the tarball only after publishing, so the pack ladder has to be run against `npm pack` before the tag.
 
 ## What the gate refuses
 

@@ -149,15 +149,16 @@ export default function Home() {
       <section className="section">
         <div className="wrap">
           <p className="eyebrow">the honest part</p>
-          <h2>1.0.1 is the build to use</h2>
+          <h2>1.0.1 is what npm serves, and it is the good build</h2>
           <p className="lede">
-            1.0.0 is what npm serves today, and its CLI runs. Its tarball carries two defects the
-            publish ladder refuses, though: 38 source maps, and an <code>exports</code> map with no
-            <code>require</code> condition, so <code>require(&apos;bridgestruct&apos;)</code> fails
-            against it. A published version is immutable, so 1.0.0 could not be re-verified or
-            re-cut. The fix is <a href="https://github.com/dhaupin/bridgestruct/pull/39">#39</a> -
-            no maps, and a <code>require</code> condition beside <code>import</code> - and it lands
-            in 1.0.1.
+            1.0.1 carries no source maps, and its root export answers{' '}
+            <code>require(&apos;bridgestruct&apos;)</code> as well as <code>import</code>. 1.0.0
+            shipped 38 source maps and an <code>exports</code> map with no <code>require</code>{' '}
+            condition; a published version is immutable, so it could not be re-verified or re-cut.
+            The fix is <a href="https://github.com/dhaupin/bridgestruct/pull/39">#39</a> - no maps,
+            and a <code>require</code> condition beside <code>import</code> - and 1.0.1 is the
+            version that carries it. The ladder refuses both defects before the upload now, so the
+            next cut cannot repeat it.
           </p>
           <div className="cta-row">
             <a className="btn btn-ghost" href={docs('/#the-build-to-use')}>
