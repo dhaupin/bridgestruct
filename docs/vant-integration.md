@@ -87,13 +87,14 @@ A Vant team is a real roster, and the pool is a set of conversations that can ta
 ## The door Vant can serve
 
 This library serves a lane door from `src/srv/vant.ts`. Vant can serve the same
-door from its own server, and the change is proposed in
-[`dhaupin/vant#881`](https://github.com/dhaupin/vant/pull/881) — **unmerged, so
-treat it as a proposal and not as something to call today.** When it lands, the
-in-process connector keeps its authority and the HTTP connector gains a
+door from its own server, and that change landed in
+[`dhaupin/vant#881`](https://github.com/dhaupin/vant/pull/881) - **merged into
+Vant's `axolotl` line on 2026-12-31, so an install tracking that line serves the
+door today; a published release that carries it is still pending.** The
+in-process connector keeps its authority, and the HTTP connector gains a
 contract to read instead of a row to hard-code.
 
-What the proposal publishes:
+What the door publishes:
 
 | Route | What it answers |
 |---|---|
@@ -118,8 +119,8 @@ deliberate and both named there:
   a literal `|` in a URL, so the value form and the path form are two encodings
   of one address, parsed by the same bounds.
 
-The proposal takes **ids**, not names: it filters assignments on their raw
-fields and checks no parentage. `resolveLanePath` is still the resolver — it
+The door takes **ids**, not names: it filters assignments on their raw fields
+and checks no parentage. `resolveLanePath` is still the resolver - it
 accepts a name or an id, refuses an ambiguous name and refuses a lane that is
 not under the level named above it. A caller holding names resolves first.
 
