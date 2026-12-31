@@ -19,16 +19,23 @@ service costs one file plus one registry line.
 | --- | --- | --- | --- | --- |
 | `openhands` | `src/adapters/openhands.ts` | `poll` | `midstream` | `list`, `read`, `send`, `start`, `status` |
 | `freebuff` | `src/adapters/freebuff.ts` | `none` | `none` | nothing |
-| `vant` | `src/adapters/vant.ts` | `none` | `none` | nothing |
+| `vant` | `src/adapters/vant.ts` | `none` | `midstream` | `list`, `read`, `send`, `start`, `status` |
 | `kilo-cloud` | `src/adapters/kilo-cloud.ts` | `none` | `none` | nothing |
 
-Three of the four are empty slots. They keep the config shape - a name, a key
+Two of the four are empty slots. They keep the config shape - a name, a key
 variable, a row in `services` - and invent no endpoint, because no API contract
 has been verified for them. An empty slot declares no capability, so the gate
 never releases its key and every method throws `UnsupportedError`.
 
-`implemented` is `false` on those three, which is what `bridgestruct services`
+`implemented` is `false` on those two, which is what `bridgestruct services`
 prints as `not implemented yet`.
+
+Vant is implemented but in a different shape from OpenHands: it runs inside the
+Vant process, so its sandbox authorises a call rather than a key, a lane is a
+conversation, and it launches a child through Vant's own attenuated
+`agents.spawn`. The three pages [Vant lanes]({{ '/vant-lane/' | relative_url }}),
+[travellers]({{ '/traveller/' | relative_url }}) and
+[Vant integration]({{ '/vant-integration/' | relative_url }}) describe it.
 
 ## The two flags that decide behaviour
 

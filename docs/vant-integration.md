@@ -1,0 +1,81 @@
+---
+permalink: vant-integration/
+layout: default
+title: Vant integration
+description: Two connectors, one door, and a pool gate - how bridgestruct sits inside Vant and how it reaches one from outside.
+nav_order: 11
+---
+
+# Vant integration
+
+**What this page describes.** The two Vant connectors (`src/connectors/vant.ts` in-process, `src/connectors/vant-http.ts` over `POST /call`), the adapter (`src/adapters/vant.ts`), the door at `src/srv/vant.ts`, and the pool gate in `src/services/vant-pool.ts`. Each one exists because Vant's own shape demanded it.
+
+## Inside Vant: the in-process connector
+
+When bridgestruct runs inside a Vant process, the orgchart, the lanes, the memory and the bus are already there. The connector calls them directly, and the orgchart has no HTTP door at all, so this is the only way to read the tree.
+
+Two rules:
+
+1. **The sandbox decides, before the call.** `lib/sandbox.js` denies by default. A withheld capability refuses with `E_SANDBOX` naming the capability and Vant's own fix (`vant org grant`, in the SAME process), and no write half-happens.
+2. **Vant's own code comes back.** When Vant refuses anyway, its code survives: the message bus says `CAPABILITY_NOT_ALLOWED`, the orgchart says `E_SANDBOX` for the same class of refusal, and normalising them would hide which door refused.
+
+The lane tree is built from Vant's parent fields as they are, and an agent with no team placement is left out rather than guessed into the org.
+
+## Outside Vant: the HTTP connector
+
+Vant's server exposes four things: `GET /health`, `POST /call` with `{tool, args}`, a retired `GET /tools` (410), and the `GET /mcp` / `GET /islands` status aliases. So the connector is a thin door onto `/call` and nothing else.
+
+Its door is tiered, and that decides what a bridge can promise:
+
+- `core` is exposed on a fresh install: `brain_read`, `brain_list`, `vant_health`, `vant_sandbox_status`.
+- `extended` is opt-in per brain: `agent_list`, `msg_send`, `msg_list`, `event_tail`.
+- `admin` needs an explicit enable AND grant: `agent_spawn`, `agent_kill`.
+
+A call outside the surface answers exactly as an unknown tool, by design. The connector says it cannot tell "not exposed" from "does not exist" instead of guessing. Over HTTP, a lane is an agent: the tree comes from the in-process connector or not at all.
+
+A non-2xx keeps its status, so a router can park and retry it; a `{error, code}` on a 2xx keeps Vant's code.
+
+## The adapter: one lane is one conversation
+
+`list` is the lane's agents, `status` is one agent's state, `send` is a message on its channel. The scope is `BRIDGESTRUCT_VANT_LANE`, an orgchart path of names or ids, and a bridge with no lane refuses rather than guessing the org.
+
+Two declarations are worth reading twice:
+
+- **`delivery: 'midstream'`, and the outcome is `delivered`.** Vant's bus has no turn: a send is appended to the channel and published to its subscribers at once. Reporting `queued` would claim a boundary that does not exist. `whenBusy: 'error'` is still honoured against the state Vant reports, because that is the caller saying "do not send if this agent is working".
+- **`subagents: 'native'`, with the worktree refused by name.** Vant's `agents.spawn` takes a `parent` and mints the child's capabilities as parent ∩ request, so the attenuation is Vant's own. It has no worktree, so `isolation: 'worktree'` refuses instead of running shared - isolation is native-only and never implied.
+
+## The door at `srv/vant/`
+
+Six routes, each an existing bridge call:
+
+| Route | Permission |
+| --- | --- |
+| `GET /capabilities` | `lane:read` |
+| `GET /bridges` | `lane:list` |
+| `GET /bridges/:lane` | `lane:status` |
+| `GET /bridges/:lane/read` | `lane:read` |
+| `POST /bridges/:lane/send` | `lane:send` |
+| `POST /bridges/:lane/start` | `lane:start` |
+
+Authentication is Vant's, in both shapes it issues: the shared `x-api-key` (every valid key is admin - Vant's own single-key semantics, not a grading this door invents), and a session bearer verified by Vant's `Auth.validateToken`. A session is then checked against the lane policy, deny by default: a token that proves who you are says nothing about what you may do.
+
+The handler is a plain function over a request object, so it mounts on any HTTP server and is tested without one.
+
+## The pool from inside Vant
+
+A Vant team is a real roster, and the pool is a set of conversations that can take work, so from inside Vant they are one list - each entry labelled `source: 'lane'` or `source: 'pool'`. Authority stays split:
+
+- Vant's tree and roles decide **who** and **whether**;
+- our repository scope and busy guard decide **where** and **when**.
+
+`poolAdmits` needs all four layers - `lane`, `role`, `repo`, `busy` - and names every missing one in one refusal. An unknown busy state blocks: `null` is not `idle`. A pooled result comes back as a receipt carrying the lane, roles and repository that admitted it, because an answer without them is an answer from nowhere.
+
+## What to configure
+
+```sh
+BRIDGESTRUCT_VANT_LANE="Acme Corp/Engineering/Frontend"   # the lane scope
+BRIDGESTRUCT_VANT_CHANNEL=lane                            # channel prefix, default `lane`
+VANT_AUTH_KEY=...                                         # over HTTP, and for the door
+```
+
+In-process Vant needs no key: its sandbox is the authority, and `getBridge('vant')` never asks the gate for one.
