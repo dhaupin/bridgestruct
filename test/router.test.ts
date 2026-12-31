@@ -49,6 +49,7 @@ function memoryBridge(
     capabilities: caps,
     inbound: 'none',
     delivery,
+    subagents: 'none',
     messages,
     sent,
     add(message) {

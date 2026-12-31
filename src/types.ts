@@ -256,6 +256,19 @@ export interface Bridge {
   readonly inbound: InboundMode;
   /** How this service takes a message while a turn is already running. */
   readonly delivery: DeliveryMode;
+  /** How this service can run a child agent for a delegated task. */
+  readonly subagents: SubagentMode;
+  /**
+   * The native child launch, when the service can make one with this key.
+   * Present on a bridge that declares `subagents: 'native'`; it refuses with a
+   * `CapabilityError` when the service offers the tool but not to this caller.
+   */
+  launchChild?(input: DelegateInput): Promise<NativeLaunch>;
+  /**
+   * Find a conversation by its exact title, for the pool's reuse rule. Absent
+   * when the service cannot search by title.
+   */
+  findByTitle?(title: string): Promise<ConversationSummary | undefined>;
   list(options?: ListOptions): Promise<ConversationSummary[]>;
   read(id: string, options?: ReadOptions): Promise<ConversationRead>;
   send(id: string, message: string, options?: SendOptions): Promise<SendResult>;
@@ -381,4 +394,85 @@ export class CapabilityError extends BridgeError {
     super(message, 'capability');
     this.name = 'CapabilityError';
   }
+}
+
+/**
+ * How a service can run a child agent for a delegated task.
+ *
+ * `native` - the service launches the child itself (a sandbox tool, or an API
+ * call that starts a linked conversation). `pool` - bridgestruct runs the child
+ * as its own conversation through the ordinary bridge calls, which works on any
+ * adapter that can `send` or `start`. `none` - this adapter cannot delegate.
+ */
+export type SubagentMode = 'native' | 'pool' | 'none';
+
+/** What the caller wants: the service's own path, bridgestruct's, or either. */
+export type DelegatePolicy = 'native' | 'pool' | 'auto';
+
+/** Which path actually ran. A fallback reports `pool`. */
+export type DelegatePath = 'native' | 'pool';
+
+/** Where a delegated task stands. */
+export type DelegateState = 'running' | 'done' | 'failed' | 'cancelled';
+
+/** Fields a brief is built from. The child has none of the caller's history. */
+export interface BriefFields {
+  readonly goal: string;
+  readonly context?: string;
+  readonly constraints?: readonly string[];
+  readonly paths?: readonly string[];
+  /** How the child should report back. Defaults to a short summary. */
+  readonly report?: string;
+}
+
+export interface DelegateInput {
+  /** The brief. Use `buildBrief` so it is self-contained. */
+  readonly task: string;
+  /** A stable title. The pool reuses a conversation with this exact title. */
+  readonly title?: string;
+  /** Workspace isolation for a native child: a git worktree or the shared tree. */
+  readonly isolation?: 'worktree' | 'shared';
+  readonly policy?: DelegatePolicy;
+  /** Repository for a pooled child's new conversation, when it starts one. */
+  readonly repository?: string;
+  /** The parent conversation, when the native path needs one. */
+  readonly parentId?: string;
+}
+
+/** What a native launch returns before the child has finished. */
+export interface NativeLaunch {
+  readonly conversationId: string;
+  readonly title?: string;
+  readonly url?: string;
+}
+
+export interface DelegateResult {
+  /** Which path ran. `pool` after a native refusal, with `fallbackReason` set. */
+  readonly path: DelegatePath;
+  readonly service: string;
+  readonly conversationId: string;
+  readonly state: DelegateState;
+  /** The child's final answer, once it has one. */
+  readonly answer?: string;
+  /** Why a native attempt fell through to the pool. */
+  readonly fallbackReason?: string;
+  /** The pool reused a conversation with this title instead of starting one. */
+  readonly reused?: boolean;
+  readonly title?: string;
+  readonly url?: string;
+  /** Why the task failed, when it did. */
+  readonly reason?: string;
+}
+
+/** The handle `delegate` returns: the child exists, so it can be asked about. */
+export interface DelegateHandle {
+  readonly path: DelegatePath;
+  readonly service: string;
+  readonly conversationId: string;
+  /** One read of the child's state, without waiting. */
+  status(): Promise<DelegateResult>;
+  /** Wait for the final answer, up to `waitMs`. */
+  result(options?: { readonly waitMs?: number }): Promise<DelegateResult>;
+  /** Stop the child, when the service can. Throws `UnsupportedError` when not. */
+  cancel(): Promise<void>;
 }

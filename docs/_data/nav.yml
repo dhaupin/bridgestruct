@@ -18,6 +18,8 @@
     url: /theme/
   - title: Adapters
     url: /adapters/
+  - title: Delegating work
+    url: /delegate/
   - title: Connectors
     url: /connectors/
   - title: App integrations

@@ -8,6 +8,7 @@
  */
 import { systemClock } from '../clock.ts';
 import { createHttpClient } from '../connectors/http.ts';
+import { sandboxAlive } from '../services/sandbox.ts';
 import {
   assertInjectable,
   DEFAULT_BUSY_POLICY,
@@ -22,7 +23,7 @@ import { createMemoryCursorStore } from '../services/cursor-store.ts';
 import { waitForResume } from '../services/resume.ts';
 import { startPoller, timersFromClock } from '../services/subscribe.ts';
 import { createSettings, endpointSettings } from '../settings.ts';
-import { BridgeError, NotFoundError, UsageError } from '../types.ts';
+import { BridgeError, CapabilityError, NotFoundError, UsageError } from '../types.ts';
 import type {
   AdapterContext,
   Bridge,
@@ -82,37 +83,7 @@ const FINISHED_STATUSES = new Set([
   'terminated',
 ]);
 
-/**
- * Sandbox states that mean "the box is still there, so a send can wake the
- * agent". Anything not in either set is unknown and never claimed as alive.
- */
-const LIVE_SANDBOX_STATUSES = new Set([
-  'running',
-  'alive',
-  'ready',
-  'active',
-  'starting',
-  'paused',
-  'resuming',
-]);
-
-const DEAD_SANDBOX_STATUSES = new Set([
-  'stopped',
-  'terminated',
-  'missing',
-  'dead',
-  'shutdown',
-  'error',
-  'failed',
-]);
-
-export function sandboxAlive(status: string | undefined): boolean | undefined {
-  if (!status) return undefined;
-  const value = status.toLowerCase();
-  if (LIVE_SANDBOX_STATUSES.has(value)) return true;
-  if (DEAD_SANDBOX_STATUSES.has(value)) return false;
-  return undefined;
-}
+export { sandboxAlive };
 
 export function runningFromStatus(status: string): boolean | null {
   const value = status.toLowerCase();
@@ -438,6 +409,57 @@ export function createOpenHandsBridge(
     return summaries;
   }
 
+  /**
+   * Find a conversation by its exact title, for the pool's reuse rule.
+   *
+   * The service filters with `title__contains`, which is a substring match, so
+   * the exact comparison happens here. Several exact matches are an error
+   * rather than a guess: sending a brief to the wrong child looks like success.
+   */
+  async function findByTitle(title: string): Promise<ConversationSummary | undefined> {
+    const wanted = title.trim();
+    if (!wanted) throw new UsageError('findByTitle needs a title');
+    const key = keyFor('list');
+    const data = await connector.searchByTitle(key, wanted, 50);
+    const items = Array.isArray(data)
+      ? data
+      : isRecord(data) && Array.isArray(data.items)
+        ? data.items
+        : [];
+    const exact: ConversationSummary[] = [];
+    for (const item of items) {
+      const summary = toSummary(item);
+      if (summary && summary.title === wanted) exact.push(summary);
+    }
+    if (exact.length > 1) {
+      throw new BridgeError(
+        `openhands has ${String(exact.length)} conversations titled "${wanted}" (${exact
+          .map((summary) => summary.id)
+          .join(', ')}). A title has to name one conversation: pick a more specific one.`,
+        'ambiguous_title',
+      );
+    }
+    return exact[0];
+  }
+
+  /**
+   * The native child launch is declared but not available over this API.
+   *
+   * Verified against https://app.all-hands.dev/openapi.json on 2026-12-30: the
+   * only child-launch operation is
+   * `POST /api/v1/webhooks/conversations/{conversation_id}/children`, and it
+   * authenticates with the `X-Access-Token` header of the sandbox that calls,
+   * not the account API key. Its own description says it is "sent by the
+   * start_child_conversation tool", and the child shares the parent's sandbox.
+   * So the service can launch a child, and this key cannot: `auto` falls
+   * through to the pool, which runs the child as its own conversation.
+   */
+  async function launchChild(): Promise<never> {
+    throw new CapabilityError(
+      'openhands launches a child from inside a running sandbox (the start_child_conversation tool, or POST /api/v1/webhooks/conversations/<id>/children with the sandbox X-Access-Token), which an account API key cannot call. Use policy "pool" or "auto": the child runs as its own conversation.',
+    );
+  }
+
   async function read(id: string, readOptions?: ReadOptions): Promise<ConversationRead> {
     if (!id || id.trim() === '') throw new UsageError('conversation id is required');
     const loaded = await load(id);
@@ -585,6 +607,9 @@ export function createOpenHandsBridge(
     capabilities: CAPABILITIES,
     inbound: 'poll',
     delivery: DELIVERY,
+    subagents: 'native',
+    launchChild,
+    findByTitle,
     list,
     read,
     send,

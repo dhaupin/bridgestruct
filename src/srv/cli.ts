@@ -246,7 +246,7 @@ export async function main(argv: readonly string[], io: CliIO = {}): Promise<num
         const configured = isBridgeConfigured(name, ctx) ? 'yes' : 'no';
         const status = bridge.implemented ? 'implemented' : 'not implemented yet';
         out(
-          `${name} | ${status} | configured: ${configured} | capabilities: ${capabilitiesLine(bridge)} | inbound: ${bridge.inbound} | delivery: ${bridge.delivery}`,
+          `${name} | ${status} | configured: ${configured} | capabilities: ${capabilitiesLine(bridge)} | inbound: ${bridge.inbound} | delivery: ${bridge.delivery} | subagents: ${bridge.subagents}`,
         );
       }
       return 0;
