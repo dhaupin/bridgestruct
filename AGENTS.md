@@ -204,6 +204,19 @@ language tag, and the brand census refuses an identity literal outside
 - **`publish.yml` is rendered by `coreforge publish declare`, which writes
   `node-version: '22'`.** The lane is pinned to 24 (the declared floor); re-apply
   that line after a re-declare.
+- **A plan changes nothing and is not a token.** `createActions().plan()` may not
+  send, write a file, append a ledger row or take a lock, and `run()` re-plans
+  from the action instead of accepting a plan. A new action kind joins the same
+  walk: an `actionKey` that names it, an estimate, a lane permission, a code from
+  `PLAN_REFUSALS`, and the CLI's closed flag set (`assertFlags`), so a mistyped
+  flag is a usage error rather than a silent commit.
+- **A receipt is replayed only when replaying is what the caller meant.** `send`
+  and `start` return a completed row instead of acting again; `delegate` records
+  `replayable: false`, because the pool decides by title whether a second run
+  reuses the child or starts one. A failed row is never a completed one.
+- **Docs links are root-absolute.** `[Delegating work](/bridgestruct/delegate/)`,
+  never `delegate.md`: the DOCS LINKS gate in `npm run site:check` fails a
+  relative page link, and only CI and `site:check` see it.
 - **The pool never sends a brief into an archived sandbox, and never picks
   between two identical titles.** A found conversation with a dead sandbox is a
   `sandbox_gone` refusal; two exact title matches are `ambiguous_title`. Both
