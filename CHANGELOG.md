@@ -7,6 +7,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-31
+
+The first cut whose CLI runs, and the cut that names the family it belongs to:
+Vant's `tr/1` traveller, the lane model, the door Vant serves, and the
+delegation seam. 0.9.0 is on npm and its CLI is a silent no-op - the entry guard
+compared `argv[1]` with `import.meta.url`, and an installed `bin` is a symlink -
+so this is 1.0.0 rather than 0.9.1. Nothing is tagged or published until the
+owner says so.
+
 ### Added
 
 - `delegate(task, { title, isolation, policy })`: run a task in a child
@@ -26,18 +35,6 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `NativeLaunch`, `BriefFields`).
 - `docs/delegate.md`: the three modes, the policy table, the brief rule and the
   reuse rules.
-
-### Fixed
-
-- The installed CLI runs. The entry guard compared `argv[1]` with
-  `import.meta.url`, and an installed `bin` is a symlink, so every installed
-  invocation was a silent no-op with exit `0`. Both sides are resolved first,
-  and a closed stdout pipe ends the process instead of throwing `EPIPE`.
-- The publish lane runs Node 24, the floor `engines.node` declares, instead of
-  22.
-
-### Added
-
 - A delivery queue that survives the process: a message the router could not
   deliver (a refusal, a rate limit, a dropped connection, a 5xx) is parked as
   one JSON file per message and retried in order by the next pass, in this
@@ -54,6 +51,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   `RouteIntent`, `busyPolicyFor`, `EnvMap`, `Platform`, `stateDir`,
   `cursorFilePath` and `queueDirPath`.
 
+### Fixed
+
+- The installed CLI runs. The entry guard compared `argv[1]` with
+  `import.meta.url`, and an installed `bin` is a symlink, so every installed
+  invocation was a silent no-op with exit `0`. Both sides are resolved first,
+  and a closed stdout pipe ends the process instead of throwing `EPIPE`.
+- The publish lane runs Node 24, the floor `engines.node` declares, instead of
+  22.
+
 ### Changed
 
 - Vant's traveller implementation is cross-referenced against
@@ -62,10 +68,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   gaps are named rather than papered over - the `av: 2` address generation with
   its sorted signer set has no counterpart here, and Vant's lane resolver
   refuses ambiguous names and broken parentage where our door takes ids.
-- `docs/vant-integration.md` documents the lane door Vant can serve
-  (`dhaupin/vant#881`, unmerged) and what it publishes, including the two
-  deliberate differences from this library's door: the `/bridges/capabilities`
-  prefix and the path form of a lane address.
+- `docs/vant-integration.md` documents the lane door Vant serves, merged in
+  `dhaupin/vant#881` on Vant's `axolotl` line, including the two deliberate
+  differences from this library's door: the `/bridges/capabilities` prefix and
+  the path form of a lane address.
 - The published declarations no longer reference `NodeJS.ProcessEnv` or
   `NodeJS.Platform`, so a consumer without `@types/node` can typecheck.
 - The router queues an amendment for a bridge that cannot inject instead of

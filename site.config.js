@@ -31,16 +31,16 @@
  * identity (ssr.config.js, webmanifest) come from ONE block below, so
  * the landing and the docs cannot disagree about who they are.
  */
-const npmUrl = ''
+const npmUrl = 'https://www.npmjs.com/package/bridgestruct'
 
 export default {
   // --- identity -----------------------------------------------------------
   name: 'bridgestruct',
   wordmark: { accent: 'bridge', rest: 'struct' },
   badge: '',
-  tagline: 'One bridge shape for coding-agent clouds.',
+  tagline: 'One call, or a full enterprise, on the same wire.',
   description:
-    'List, read, send, start and follow conversations across coding-agent cloud services through one interface, in either direction.',
+    'Send a task as a Vant tr/1 traveller and get a receipt back, or run the same call inside an org with roles, teams, agents and leases.',
   url: 'https://bridgestruct.creadev.org',
   docsOnly: false,
   // Which registries this tree publishes to: npm is the default, and the
@@ -53,7 +53,7 @@ export default {
   author: 'dhaupin',
   license: 'MIT',
   keywords:
-    'bridgestruct, coding agent, coding-agent cloud, openhands, agent bridge, cli, router, creadev',
+    'bridgestruct, coding agent, coding-agent cloud, openhands, agent bridge, traveller, tr/1, vant, pipestruct, lanes, receipt, cli, router, creadev',
 
   // AI-crawler policy: prestruct writes dist/robots.txt from this block.
   robots: { aeo: { aiBots: 'allow' } },
@@ -161,9 +161,9 @@ export default {
       priority: '1.0',
       changefreq: 'monthly',
       meta: {
-        title: 'bridgestruct - one bridge shape for coding-agent clouds',
+        title: 'bridgestruct - one call, or a full enterprise, on the same wire',
         description:
-          'List, read, send, start and follow conversations across coding-agent cloud services through one interface, in either direction.',
+          'Send a task as a Vant tr/1 traveller and get a receipt back, or run the same call inside an org with roles, teams, agents and leases.',
       },
     },
     {

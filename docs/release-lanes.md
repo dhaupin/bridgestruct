@@ -3,7 +3,7 @@ permalink: release-lanes/
 layout: default
 title: Publish and release, two lanes
 description: publish.yml publishes to the registries and mirrors what it shipped; the mirror can be re-run without touching the publish chain.
-version: 0.9.0
+version: 1.0.0
 ---
 
 # Publish and release, two lanes
@@ -39,6 +39,10 @@ The split exists because the two halves fail differently. A publish is irreversi
 Re-running the mirror is the point of the split: `workflow_dispatch` re-runs the lane, the publish job skips a version the registry already serves, and the mirror re-attaches assets and rewrites notes - nothing in that run can mint a version. `release-notes` refuses an empty changelog section, not a wrong one, so a re-run after a changelog fix is the only way to land corrected notes.
 
 The lane on disk must be the lane the installed renderer produces. `coreforge publish declare --check` compares them and names the first differing line, so a hand-edited lane - or one rendered by an older version of the tool - cannot sit in a tree that claims to be at this version. Run it in CI after a pin bump; `publish declare` without `--check` rewrites the lane.
+
+## Where this tree stands
+
+The tree is at `1.0.0` and nothing is tagged and nothing is published: the lane is armed on a `v*` tag, so a cut is a tag push the owner makes, not a merge. `0.9.0` is the version npm serves, and its installed CLI is a silent no-op - the entry guard compared `argv[1]` with `import.meta.url` and an installed `bin` is a symlink - so the CLI works from `1.0.0` onward. `release.refuseZero` is off in `site.config.js`, because this tree is past `0.x`.
 
 ## What the gate refuses
 

@@ -2,60 +2,120 @@
 permalink: traveller/
 layout: default
 title: Travellers
-description: A traveller is Vant's own packet type - a schema-versioned envelope, a folded address, a lease, and a ledger.
+description: A traveller is Vant's tr/1 packet - a version tag, a canonical owner line, a policy that may only tighten, and one holder at a time.
 nav_order: 10
 ---
 
 # Travellers
 
-**What this page describes.** The traveller model in `src/services/traveller.ts`: the `tr/1` envelope, the folded address, the lease and the ledger, and the error codes each refusal uses. It is Vant's packet, not a bridgestruct invention, and the schema version says so.
+**What this page describes.** `src/services/traveller.ts`: the packet, the frozen
+profile table, the bounds check, the one-holder lease and the codes each refusal
+uses. The traveller is Vant's object, not a bridgestruct invention, and the schema
+version says so.
 
-## The envelope
+## The packet
 
-A traveller is a message that knows where it has been.
+A traveller is the envelope a task crosses a boundary in. This library models the
+four properties that decide whether a packet may move at all:
 
 ```ts
-interface Traveller {
-  readonly tr: typeof TRAVEL_VERSION;   // 'tr/1'
-  readonly id: string;
-  readonly from: TravellerAddress;
-  readonly to: TravellerAddress;
-  readonly body: string;
-  readonly ledger: readonly LedgerEntry[];
-  readonly lease?: Lease;
+interface TravellerPacket {
+  readonly tr: string;                                  // 'tr/1'
+  readonly owner: string;                               // 'team:qa', 'agent:7'
+  readonly slots: Readonly<Record<string, unknown>>;    // what it carries
+  readonly policy?: TravellerPolicy;                    // may only tighten
 }
 ```
 
-`TRAVEL_VERSION` is `tr/1`. A traveller from another schema is refused with `E_TRAVELLER_SCHEMA` rather than coerced: a packet whose fields mean something else is not a packet this code can read.
+`slots` is the payload and this module does not interpret it. Everything else is
+graded.
 
-## The address folds its signers
+## The version picks the row
 
-Vant's address carries a lane path and the agents that signed for it. `ADDRESS_VERSION` is `v2`, and its one rule is that signers fold:
+`TRAVELLER_VERSION` is `tr/1`, and `TRAVELLER_KNOWN` is `tr/1` and `tr/0`. The
+bounds are a lookup, never a guess:
 
 ```ts
-interface TravellerAddress {
-  readonly av: typeof ADDRESS_VERSION;  // 'v2'
-  readonly lane: LanePath;
-  readonly signers: readonly string[];  // folded, in order, no duplicates
+TRAVELLER_PROFILES = {
+  'tr/1': { maxSteps: 512, maxBytes: 524_288, onExpire: 'refuse' },
+  'tr/0': { maxSteps: 512, maxBytes: 524_288, onExpire: 'refuse' },
 }
 ```
 
-Two signatures from the same agent are one signature. That matters because a traveller's address is compared, not just displayed: a folded address compares equal to the same address built by another route, and an unfolded one does not.
+A version with no row refuses with `E_TRAVELER_PROFILE` rather than being graded
+under `tr/1`'s numbers. Grading a packet under another generation's limits is an
+upgrade performed as a silent renegotiation.
 
-An address that does not fold is refused with `E_TRAVELLER_ADDRESS`.
+The numbers are copied from Vant's own `PROFILES` table and frozen here for the
+same reason Vant keeps one: reading a bound should be a lookup, and a future
+divergence should have one home.
 
-## The lease
+## The owner is a scope line
 
-A lease says how long the packet may sit before it is stale. `LEASE_TTL` is the window; a traveller past it is refused with `E_TRAVELLER_EXPIRED` and not silently re-leased, because an expired instruction is an instruction about a world that has moved.
+`owner` is `org:`, `dept:`, `team:` or `agent:` followed by an id, and
+`assertOwnerLine` refuses anything else with `E_TRAVELER_SHAPE`. A free-form owner
+would make the scope check meaningless: the packet is scoped to one place in the
+orgchart, and the lease is checked against that same line.
 
-## The ledger
+## A carried policy may only tighten
 
-The ledger is the packet's history: each hop records who held it, when, and what they did. It is append-only by construction - `record` returns a new traveller - and a ledger that disagrees with the envelope (an entry signed by an address the envelope does not name) is refused with `E_TRAVELLER_LEDGER`.
+`travellerPolicyOf(packet, now)` answers the policy a packet actually runs under.
+Each field may narrow the row and never widen it:
 
-## Landing
+| Field | Rule | Refusal |
+| --- | --- | --- |
+| `maxSteps` | positive integer, at most the row's | `E_TRAVELER_POLICY` |
+| `maxBytes` | positive integer, at most the row's | `E_TRAVELER_POLICY` |
+| `deadline` | future epoch ms, or `null` for none | `E_TRAVELER_EXPIRED` when it has passed |
+| `onExpire` | `refuse`, the only implemented value | `E_TRAVELER_POLICY` |
 
-`land` is where a traveller stops travelling: the packet arrives at a lane, the ledger closes, and the result is what the pool hands back. A landed traveller keeps its ledger, so the receipt can name the hops that produced the answer.
+A packet with no policy answers with the row's values and `defaults: true`, so a
+caller can tell "no policy was carried" from "a policy was carried and happened to
+match". A deadline is an absolute stamp rather than a duration, so it survives a
+restart and a re-send.
 
-## Why this is a separate type
+`checkTravellerBounds(packet, steps, bytes, now)` is the hop check: a hop that
+would land past the step ceiling refuses with `E_TRAVELER_STEP`, one past the byte
+ceiling with `E_TRAVELER_POLICY`.
 
-A traveller is not a `BridgeMessage`. A message is one turn's text; a traveller is a task that crosses services, carries its own history, and can be refused for being stale. Modelling it as a message with extra fields would have made every one of those refusals look like a delivery failure.
+## One owner, one holder
+
+```ts
+claimTraveller(current, { packet, holder, now, ttlMs });  // LEASE_TTL_MS is one hour
+```
+
+A packet has one owner for life, and at most one holder may move it at a time:
+
+- a second holder while the first's lease is live refuses with `E_TRAVELER_LEASE`,
+  naming the holder and the expiry;
+- the same holder re-claiming refreshes the lease;
+- a lease whose `expiresAt` has passed can be taken, because a crashed holder would
+  otherwise strand the packet forever;
+- a lease whose owner disagrees with the packet's owner refuses with
+  `E_TRAVELER_SHAPE`: one packet, one owner.
+
+## The label a receipt carries
+
+`describeTraveller(packet, lease)` renders the packet for a message and for a
+receipt: `tr/1 team:qa@agent-7`. `poolReceipt` takes it as `traveller`, so a pooled
+answer names the packet that carried the task, the lane and roles that admitted it,
+and the repository it ran in. An answer without those is an answer from nowhere.
+
+## What this module does not model
+
+Vant's own `lib/traveler.js` carries more than this packet does, and the gaps are
+named rather than papered over:
+
+- **The address.** Vant's traveller has a `from` and a `to` with an `av: 2` address
+  generation and a folded signer set. There is no counterpart here: this library
+  carries one owner line, and the pool's lane path is the nearest thing to an
+  address.
+- **The ledger.** Vant records each hop. This module does not, so a packet's history
+  is the caller's to keep; the receipt is what survives a call.
+- **`land`.** Vant has a landing step. Here a hop is `send`, and what comes back is
+  the adapter's own result.
+
+The cross-reference, including the two places Vant's resolver refuses more than this
+door does, is in `labs/reports/T9_BRIDGESTRUCT_VANT_DOOR.md`. The orgchart side of a
+lane is in [Vant lanes]({{ '/vant-lane/' | relative_url }}); the door and the pool
+are in [Vant integration]({{ '/vant-integration/' | relative_url }}).
