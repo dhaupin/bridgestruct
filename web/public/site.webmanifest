@@ -1,7 +1,7 @@
 {
   "name": "bridgestruct",
   "short_name": "bridgestruct",
-  "description": "List, read, send, start and follow conversations across coding-agent cloud services through one interface, in either direction.",
+  "description": "Send a task as a Vant tr/1 traveller and get a receipt back, or run the same call inside an org with roles, teams, agents and leases.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#edf3f2",

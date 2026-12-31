@@ -2,25 +2,173 @@
 permalink: /
 layout: default
 title: bridgestruct docs
-description: One bridge shape for coding-agent cloud services - list, read, send, start and status across adapters, in either direction.
+description: The wire for agent work - one call as a Vant tr/1 traveller with a receipt, or the same call as a full enterprise with org, roles, teams, agents and leases.
 nav_order: 1
 ---
 
-# bridgestruct docs
+# bridgestruct
 
-bridgestruct gives every coding-agent cloud service one shape: `list`, `read`,
-`send`, `start`, `status` and `subscribe`. One core holds the contract, the
-registry and the capability gate. Each service adapter holds the fragile API
-details, so one fix helps every consumer, and any two services wire together
-through the same interface.
+**The short version.** bridgestruct is the wire between you and the agents that do
+the work. One call goes out as a traveller - Vant's `tr/1` envelope, version-tagged,
+owned by one lane, carrying a policy that can only tighten - and it comes back with
+a receipt naming the lane, the roles and the repository that let it through. The same
+call can be run as a full enterprise: an org, roles, teams, agents and leases in
+front of it, on the same API.
 
-The [README](https://github.com/dhaupin/bridgestruct#readme) carries install and
-the quickstart. This page carries the contract, the two-way rules, the key and
-capability model, and what is not built yet.
+Nothing here invents a vocabulary. Vant's traveller is the packet, pipestruct's
+registry and permission model are the policy words, and `org`, `role`, `team` and
+`agent` are the fields those two already use. bridgestruct speaks them instead of
+inventing a private dialect, and it runs on its own when neither peer is installed.
+
+## One call, and the receipt that comes back
+
+A lane call is admitted before it runs. Four layers answer, and a refusal names every
+one that was missing:
+
+```typescript
+import { describeTraveller, getBridge, lanePolicyFrom, poolAdmits, poolReceipt } from 'bridgestruct';
+
+const lane = getBridge('vant');
+const decision = poolAdmits({
+  tree,                                  // Vant's orgchart, as Vant stores it
+  lane: { org: 'org_1', dept: 'dept_1', team: 'team_1' },
+  roleId: 'role_2',
+  policy: lanePolicyFrom(tree),
+  permission: 'lane:send',
+  repository: 'dhaupin/bridgestruct',    // our side: where the work touches
+  busy: false,                           // our side: can it take work now
+});
+if (!decision.ok) throw new Error(decision.reason);   // decision.missing names the layers
+
+await lane.send(conversationId, 'run the failing test suite');
+const receipt = poolReceipt({
+  service: lane.name,
+  conversationId,
+  state: 'finished',
+  answer: 'all green',
+  admission: decision,
+  repository: 'dhaupin/bridgestruct',
+  traveller: describeTraveller(packet, lease),
+});
+```
+
+The receipt carries `lane`, `roles`, `repository`, the traveller label
+(`tr/1 team:qa@agent-7`) and the time. An answer without them is an answer from
+nowhere: nobody can tell whether it was asked of the right team or produced in the
+right tree.
+
+## Or the same call as a full enterprise
+
+The enterprise layer is the same four layers with more names attached, and the parts
+that ship today are the ones a call already answers to:
+
+| Layer | Ships in 1.0.0 | Where |
+| --- | --- | --- |
+| Org, roles, teams, agents | Yes: the five lane kinds, the role chain, deny by default | [Vant lanes]({{ '/vant-lane/' | relative_url }}) |
+| Leases | Yes: one owner, one holder, a TTL, an expired lease can be taken | [Travellers]({{ '/traveller/' | relative_url }}) |
+| Bounds | Yes: per-version step and byte ceilings, a carried policy may only tighten | [Travellers]({{ '/traveller/' | relative_url }}) |
+| Budgets, audit, hitl | Planned: the policy engine's levers, receipts and human gates | [The policy engine](#the-policy-engine-is-pipestruct) |
+
+A caller that only ever makes one call never meets the rest: `getBridge('openhands')`
+and `send` work with no tree, no policy and no lane.
+
+## A plan before every action
+
+The target is that every action which changes something takes `dryRun: true`, answers
+with the full plan and changes nothing, and only runs when the caller commits; the
+plan and the executor are one implementation, so a dry run cannot lie about what the
+real call does. That is decided and written down in
+`labs/prd-bridgestruct-part2.md` (section 20), and it is **not in the tree yet** -
+there is no `dryRun` option and no `--dry-run` flag in 1.0.0.
+
+What 1.0.0 does have is the same idea at the checkpoints: every action is refused
+before it happens rather than after. A capability the adapter does not declare refuses
+before a key is read, the gate refuses before a key is released, a traveller past its
+bounds refuses before the hop, a lane policy refuses before the send, and `poolAdmits`
+answers with every missing layer in one refusal instead of sending and failing. The
+plan/commit pair is the round that turns those checkpoints into one returned plan.
+
+## The policy engine is pipestruct
+
+A write falls into four classes - `read`, `serial`, `coalescible`, `squashable` - and
+an unrecognised write is always serial. Four levers bound it: budget, coalesce, squash
+and pace. Packs decide, and the strictest pack wins; a refusal is a registered code,
+never a free string; tiers never widen without a grant; and the ledger is durable, so
+a receipt survives the process that wrote it.
+
+That is pipestruct, and bridgestruct does not build a second one. The seam is
+`CapabilityGate` in `src/gate.ts`: `keyFor` is the one place a key is handed out, so a
+broker-backed gate can hold the credential, run the policy and return a key or a
+refusal without an adapter changing. pipestruct is published and its `runPipe` plus
+pack contract is the right place to broker that key, but routing every bridge call
+through its event and pipe model is a design decision, not a drop-in, so 1.0.0 ships
+the seam and not the engine. The mapping (which bridge verb is which write class, which
+lever bounds which call) is in `labs/prd-bridgestruct-part2.md` (section 21).
+
+## The vocabulary is Vant's
+
+The packet is Vant's `tr/1` envelope, and this library grades it the way Vant does:
+`tr/1` and `tr/0` are known and a version with no row refuses typed rather than being
+guessed forward; the owner is a canonical scope line (`org:`, `dept:`, `team:`,
+`agent:`); the carried policy may only tighten the row; and one packet has one owner
+and at most one holder at a time. `src/services/traveller.ts` is the implementation,
+[Travellers]({{ '/traveller/' | relative_url }}) is the page, and
+[Vant integration]({{ '/vant-integration/' | relative_url }}) is the cross-reference
+that names the two places Vant's own code goes further than this one.
+
+## What is optional
+
+bridgestruct runs alone. `npm install bridgestruct`, a key in the environment, and a
+call. The peers are optional, and each one adds a layer rather than replacing one:
+
+- **pipestruct** - the policy engine: write classes, levers, packs, the refusal
+  registry, tiers, the durable ledger.
+- **vant** - the enterprise shape and the packet: org, roles, teams, agents, lanes,
+  leases, and `tr/1`.
+- **appstruct** - the site and app shell. Its assistant frame,
+  `@creadev.org/assistant`, is a consumer that uses bridgestruct as one of its tools,
+  so the assistant can reach an agent without holding a service key of its own.
+
+With none of them installed, the six bridge verbs, the gate, the cursor, the queue,
+the router and the delegator all work against whichever adapter has a key.
+
+## The bridges door
+
+A Vant install serves the same calls over HTTP at `/bridges`, so a caller outside the
+Vant process reaches a lane without one. `GET /bridges` lists the roster and the
+contract, `GET /bridges/<lane>` answers one lane, `POST /bridges/<lane>/send` and
+`POST /bridges/<lane>/start` act. The spawn goes through the capability gate and
+then through the sandbox floor: a door that asks the gate but not the sandbox would
+spawn a child with whatever the gate happened to allow, so the door asks both, and a
+refusal is the door's own words rather than a spawn that half-happens.
+
+The door bridgestruct itself serves is `src/srv/vant.ts`, mounted at `srv/vant/`
+inside a Vant process, with six routes and Vant's own authentication.
+[Vant integration]({{ '/vant-integration/' | relative_url }}) has both shapes and the
+two deliberate differences between them.
+
+## Where to go next
+
+| Page | What it answers |
+| --- | --- |
+| [Install](#install) | npm, the CLI, and a first call |
+| [Adapters]({{ '/adapters/' | relative_url }}) | what ships, what each adapter declares, how to add a service |
+| [Delegating work]({{ '/delegate/' | relative_url }}) | `delegate`, the three subagent modes, and the brief |
+| [Vant lanes]({{ '/vant-lane/' | relative_url }}) | org, roles, teams, agents, and the permission check |
+| [Travellers]({{ '/traveller/' | relative_url }}) | the `tr/1` packet, its bounds and its lease |
+| [Vant integration]({{ '/vant-integration/' | relative_url }}) | the in-process connector, the HTTP connector, the door, the pool |
+| [Publish and release]({{ '/release-lanes/' | relative_url }}) | the two lanes, and where 1.0.0 stands |
+| [Connectors]({{ '/connectors/' | relative_url }}) | one connector per registry |
+| [App integrations]({{ '/apps/' | relative_url }}) | the provider seam for apps inside a site |
+| [A monorepo's docs]({{ '/packages/' | relative_url }}) | one docs site for many packages |
+| [CLI (coreforge)]({{ '/shell-cli/' | relative_url }}) | the shell's own verbs, which build and gate this site |
+| [Theme]({{ '/theme/' | relative_url }}) | the token scales and the primitives |
+| [Release posts]({{ '/discussions/' | relative_url }}) | one post per release |
 
 ## Install
 
-The CLI:
+The CLI, from 1.0.0 onward (the `0.9.0` cut on npm installs a CLI that exits `0` and
+does nothing, because its entry guard compared a symlink with a real path):
 
 ```bash
 npm install -g bridgestruct
@@ -62,7 +210,7 @@ components `@creadev.org/api`, `@creadev.org/config`, `@creadev.org/log` and
 | --- | --- | --- | --- |
 | `openhands` | `src/adapters/openhands.ts` | `poll` | Implemented and tested |
 | `freebuff` | `src/adapters/freebuff.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
-| `vant` | `src/adapters/vant.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
+| `vant` | `src/adapters/vant.ts` | `none` | Implemented in-process: lanes, memory, the bus, and Vant's own attenuated spawn. |
 | `kilo-cloud` | `src/adapters/kilo-cloud.ts` | `none` | **Not implemented yet.** Slot and config shape only. |
 
 An empty slot declares all capabilities as `false`, reports `inbound: 'none'`
@@ -527,8 +675,10 @@ sent to 880023951d16497a9b91d1dc39643d7b (delivered)
 sent to 880023951d16497a9b91d1dc39643d7b (injected into the running turn)
 sent to 880023951d16497a9b91d1dc39643d7b (queued for the end of the turn)
 sent to 880023951d16497a9b91d1dc39643d7b (delivered, agent was idle, resumed after 10s)
-``` `route` forwards between two services; `--once` runs a single
-pass and exits, which is what a test or a cron job wants.
+```
+
+`route` forwards between two services; `--once` runs a single pass and exits,
+which is what a test or a cron job wants.
 
 Exit codes: `0` ok, `1` error, `2` usage error.
 
@@ -581,15 +731,15 @@ runs the retry loop.
 
 pipestruct is published (1.1.1) and its `runPipe` plus pack contract is the
 right place to broker a key, but consuming it means routing every bridge call
-through its event and pipe model. That is a design decision for a later round,
-not a drop-in, so this round ships the seam: `CapabilityGate`.
+through its event and pipe model. That is a design decision, not a drop-in, so
+this tree ships the seam (`CapabilityGate`) and keeps the engine a peer. See
+[The policy engine is pipestruct](#the-policy-engine-is-pipestruct).
 
-coreforge is the site and docs rig for `bridgestruct.creadev.org` and
-`docs.creadev.org/bridgestruct`. Wiring it in adds a second toolchain (a landing
-rig, a docs build and a prerender) to a repo whose CI is lint, typecheck, tests
-and build. That does not fit inside this round without risking the green CI, so
-the next round starts with `npx coreforge` against a `site.config.js` and moves
-`docs/index.md` under the rig unchanged.
+coreforge is wired in, and this page is one of its docs pages: `site.config.js`
+holds the identity once, `npm run sync` derives the docs and landing surfaces
+from it, and `npx coreforge check` runs the 41 gates that keep them honest.
+`docs/shell-cli.md` is coreforge's own verb reference, not bridgestruct's CLI;
+that one is `bridgestruct <service> <verb>` and is described under [CLI](#cli).
 
 ## Verified, and not verified
 
@@ -607,12 +757,15 @@ events, send one follow-up) is the owner's to run with a real key.
 
 ## Not in this version
 
-- Freebuff, Vant and Kilo Cloud adapters (slots only).
-- Webhook receivers for any service.
+- Freebuff and Kilo Cloud adapters (slots only). Vant is implemented in-process.
+- Webhook receivers for any service: `src/services/inbound.ts` is the seam.
 - A queue in front of `send`: a direct `send` waits for the resume and gives up
   after `RESUME_TIMEOUT_MS`. Only the router parks a message it could not
   deliver, and only for a delivery it attempted.
-- pipestruct-backed capability gate.
+- The pipestruct-backed capability gate, and the plan/commit dry run that rides
+  with it. 1.0.0 has the seam and the refusal-first checks, not the engine.
+- Budgets, audit and hitl as bridge fields. The lane, role, lease and bound
+  layers ship; those three are the enterprise round.
 - OS keychain lookup.
 - Hosted bridge for phone-only users.
 - A PyPI package. bridgestruct ships to npm only.
