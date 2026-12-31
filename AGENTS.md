@@ -76,6 +76,7 @@ auth and status codes only.
 - `idle` comes from the service's own state (`execution_status` plus
   `sandbox_status`), never from a local quiet timer. A running agent that thinks
   for ten minutes is not idle, and only the service can tell the difference.
+- **Look at the lane state before you act on it.** `send` reads the lane state first: idle delivers and resumes, running warns plainly that midstream delivery may be recorded without starting a turn (or waits for idle under `whenBusy: 'wait'`), and gone or failed refuses and names it. A recorded send with no turn is not counted as done: a good-faith resend is exempt from the dedupe, rate and budget gates, up to 3 tries in total. Transport or server faults ride QoS (`retry-after` first, then backoff, one try at a time) and each try records its case; a typed refusal is not retried. After 3 misses the report names the lane state.
 - A send to an idle agent waits for the resume; a timeout is `ok: true,
   resumed: false`, because the service accepted the message. Only the POST can
   fail.
