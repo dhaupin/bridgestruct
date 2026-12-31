@@ -214,6 +214,12 @@ language tag, and the brand census refuses an identity literal outside
   and `start` return a completed row instead of acting again; `delegate` records
   `replayable: false`, because the pool decides by title whether a second run
   reuses the child or starts one. A failed row is never a completed one.
+- **The pack ladder is read before the tag, not after it.** `npm pack`, then
+  `coreforge verify-release --pack <tgz> --allow auto`, judges the tarball the
+  lane's verify leg will judge. The lane reads it only once the version is
+  published and cannot be republished, so a `.map` file (a forbidden suffix) or
+  an `exports` map without a `require` condition is found too late. `1.0.0` was
+  cut with both and its verify leg is red for good.
 - **Docs links are root-absolute.** `[Delegating work](/bridgestruct/delegate/)`,
   never `delegate.md`: the DOCS LINKS gate in `npm run site:check` fails a
   relative page link, and only CI and `site:check` see it.
