@@ -14,7 +14,16 @@ export {
   loadVantModules,
 } from './connectors/vant.ts';
 export { createVantHttp } from './connectors/vant-http.ts';
-export type { VantHttp, VantHttpOptions, VantToolCall } from './connectors/vant-http.ts';
+export type {
+  VantDoorLane,
+  VantDoorSendOptions,
+  VantDoorSendResult,
+  VantDoorStartOptions,
+  VantDoorStartResult,
+  VantHttp,
+  VantHttpOptions,
+  VantToolCall,
+} from './connectors/vant-http.ts';
 export { createVantDoor } from './srv/vant.ts';
 export {
   POOL_LAYERS,

@@ -24,12 +24,23 @@
  * (delivered on publish) with the knowledge that the turn it names does not
  * exist. `queued` would assert a queue Vant lacks and `none` would deny a
  * contract that reading `lib/msg.js` does verify.
+ *
+ * Writes go through Vant's `/bridges` HTTP door when `BRIDGESTRUCT_VANT_BASE`
+ * is set: `send` posts to `/bridges/<lane>/send` and `start` posts to
+ * `/bridges/<lane>/start`, both with the Vant key from the capability gate as
+ * `x-api-key`. That removes the need for an in-process sandbox write grant.
+ * Reads (`list`, `read`, `status`) stay in-process. With no base URL, writes
+ * keep the in-process path and its honest sandbox refusal; there is no silent
+ * fallback to HTTP.
  */
 import { createInProcessVant } from '../connectors/vant.ts';
+import { createVantHttp } from '../connectors/vant-http.ts';
+import type { VantHttp } from '../connectors/vant-http.ts';
+import { redactString } from '../redact.ts';
 import { outcomeFor, refusalReason } from '../services/delivery.ts';
 import { describeLanePath, laneMembers, resolveLanePath } from '../services/vant-lane.ts';
 import type { LanePath, LaneRef, LaneTree } from '../services/vant-lane.ts';
-import { BridgeError, CapabilityError, UsageError } from '../types.ts';
+import { BridgeError, CapabilityError, RateLimitError, UsageError } from '../types.ts';
 import type {
   AdapterContext,
   Bridge,
@@ -73,6 +84,7 @@ export function runningFromVantState(state: string): boolean | null {
 
 const LANE_ENV = 'BRIDGESTRUCT_VANT_LANE';
 const CHANNEL_ENV = 'BRIDGESTRUCT_VANT_CHANNEL';
+const BASE_ENV = 'BRIDGESTRUCT_VANT_BASE';
 const DEFAULT_CHANNEL_PREFIX = 'lane';
 
 /**
@@ -107,6 +119,8 @@ export interface VantBridgeOptions {
   readonly lane?: string;
   /** Channel prefix for an agent's inbox, overriding `BRIDGESTRUCT_VANT_CHANNEL`. */
   readonly channel?: string;
+  /** Vant's `/bridges` door base URL, overriding `BRIDGESTRUCT_VANT_BASE`. */
+  readonly baseUrl?: string;
 }
 
 export function createVantBridge(ctx: AdapterContext, options: VantBridgeOptions = {}): Bridge {
@@ -117,6 +131,87 @@ export function createVantBridge(ctx: AdapterContext, options: VantBridgeOptions
   };
 
   let resolved: { readonly tree: LaneTree; readonly path: LanePath } | undefined;
+
+  const baseSetting = (): string | undefined => {
+    const raw = options.baseUrl ?? ctx.env[BASE_ENV];
+    const trimmed = raw?.trim() ?? '';
+    return trimmed === '' ? undefined : trimmed.replace(/\/+$/, '');
+  };
+
+  const keyFor = (capability: 'send' | 'start'): string => {
+    if (!ctx.gate) throw new BridgeError('vant bridge has no capability gate', 'config');
+    return ctx.gate.keyFor(VANT_NAME, capability, CAPABILITIES);
+  };
+
+  /** The door connector, with the key the gate released for this capability. */
+  function door(capability: 'send' | 'start'): { http: VantHttp; key: string } {
+    const baseUrl = baseSetting();
+    if (!baseUrl) {
+      throw new BridgeError(`${VANT_NAME} has no door base URL: set ${BASE_ENV}`, 'config');
+    }
+    const key = keyFor(capability);
+    return { http: createVantHttp({ baseUrl, apiKey: key, fetch: ctx.fetch }), key };
+  }
+
+  /** Keep a door error's class, code and status, and never let its key through. */
+  function redactDoorError(error: unknown, key: string): unknown {
+    if (error instanceof RateLimitError) {
+      return new RateLimitError(redactString(error.message, [key]), error.retryAfterMs);
+    }
+    if (error instanceof BridgeError) {
+      return new BridgeError(redactString(error.message, [key]), error.code, error.status);
+    }
+    if (error instanceof Error) {
+      return new BridgeError(redactString(error.message, [key]), 'network');
+    }
+    return error;
+  }
+
+  async function callDoor<T>(key: string, work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      throw redactDoorError(error, key);
+    }
+  }
+
+  /**
+   * The positional id address the door parses: org, dept, team, role, agent.
+   * Ancestors missing from the resolved path are filled from the tree, so a
+   * lane named as org/team still carries its dept in the right slot.
+   */
+  function positionalLane(tree: LaneTree, path: LanePath): string[] {
+    const byId = new Map(tree.lanes.map((lane) => [lane.id, lane]));
+    const slots: Record<string, string | undefined> = {
+      org: path.org,
+      dept: path.dept,
+      team: path.team,
+      role: path.role,
+    };
+    let current = byId.get(path.role ?? path.team ?? path.dept ?? path.org);
+    while (current) {
+      if (!slots[current.kind]) slots[current.kind] = current.id;
+      current = current.parent ? byId.get(current.parent) : undefined;
+    }
+    return [slots.org, slots.dept, slots.team, slots.role].filter(
+      (segment): segment is string => typeof segment === 'string' && segment !== '',
+    );
+  }
+
+  /** The door's roster knows the full positional address of each live agent. */
+  async function doorAddressForAgent(http: VantHttp, id: string): Promise<string[]> {
+    const lanes = await http.lanes();
+    const found = lanes.find((lane) => lane.agent === id);
+    const address = found?.address;
+    if (typeof address !== 'string' || address === '') {
+      throw new BridgeError(`the Vant door roster has no lane for agent ${id}`, 'E_VANT_NOT_FOUND');
+    }
+    const segments = address.split('|').filter((segment) => segment !== '');
+    if (segments.length === 0) {
+      throw new BridgeError(`the Vant door roster gave an empty lane address for agent ${id}`, 'E_VANT_SHAPE');
+    }
+    return segments;
+  }
 
   const laneSetting = (): string => {
     const raw = options.lane ?? ctx.env[LANE_ENV];
@@ -233,6 +328,9 @@ export function createVantBridge(ctx: AdapterContext, options: VantBridgeOptions
     if (!id || id.trim() === '') throw new UsageError('conversation id is required');
     if (!message || message.trim() === '') throw new UsageError('message text is required');
     const policy = sendOptions?.whenBusy ?? 'queue';
+    const viaDoor = baseSetting() !== undefined;
+    // A bridge without a lane refuses before any call, whichever path writes.
+    if (viaDoor) await lane();
 
     const before = await status(id);
     const busy = before.running === true;
@@ -257,6 +355,21 @@ export function createVantBridge(ctx: AdapterContext, options: VantBridgeOptions
       };
     }
 
+    if (viaDoor) {
+      const { http, key } = door('send');
+      const result = await callDoor(key, async () => {
+        const address = await doorAddressForAgent(http, id);
+        return http.sendLane(address, message, { author: 'bridgestruct' });
+      });
+      const raw = { channel: result.channel ?? channelFor(id), content: message, door: result };
+      return {
+        id,
+        ok: true,
+        delivery: outcomeFor(policy, false, 'midstream'),
+        message: { ...stored, raw },
+      };
+    }
+
     await vant().send(channelFor(id), message, 'bridgestruct');
     return { id, ok: true, delivery: outcomeFor(policy, false, 'midstream'), message: stored };
   }
@@ -271,12 +384,28 @@ export function createVantBridge(ctx: AdapterContext, options: VantBridgeOptions
         `${VANT_NAME} has no repository: a Vant lane is an agent in an orgchart, not a checkout. Omit repository, or pass "-".`,
       );
     }
-    const { path } = await lane();
+    const { tree, path } = await lane();
     if (!path.team) {
       throw new UsageError(
         `${VANT_NAME} starts a lane inside a team: ${LANE_ENV} must name a team (org/dept/team), got ${describeLanePath(path)}`,
       );
     }
+
+    if (baseSetting() !== undefined) {
+      const { http, key } = door('start');
+      const name = `${VANT_NAME}-${Date.now().toString(36)}`;
+      const started = await callDoor(key, () => http.startLane(positionalLane(tree, path), { name }));
+      const agentId = started.agent?.id;
+      if (typeof agentId !== 'string' || agentId === '') {
+        throw new BridgeError('Vant door start returned no agent id', 'E_VANT_SHAPE');
+      }
+      await callDoor(key, async () => {
+        const address = await doorAddressForAgent(http, agentId);
+        await http.sendLane(address, input.message, { author: 'bridgestruct' });
+      });
+      return { id: agentId, state: await status(agentId) };
+    }
+
     const spawned = await vant().spawn({
       name: `${VANT_NAME}-${Date.now().toString(36)}`,
       team: path.team,
