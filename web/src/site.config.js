@@ -6,8 +6,8 @@ const site = {
     "rest": "struct"
   },
   "badge": "",
-  "tagline": "One bridge shape for coding-agent clouds.",
-  "description": "List, read, send, start and follow conversations across coding-agent cloud services through one interface, in either direction.",
+  "tagline": "One call, or a full enterprise, on the same wire.",
+  "description": "Send a task as a Vant tr/1 traveller and get a receipt back, or run the same call inside an org with roles, teams, agents and leases.",
   "url": "https://bridgestruct.creadev.org",
   "docsOnly": false,
   "release": {
@@ -17,10 +17,10 @@ const site = {
     "refuseZero": false
   },
   "repo": "https://github.com/dhaupin/bridgestruct",
-  "npm": "",
+  "npm": "https://www.npmjs.com/package/bridgestruct",
   "author": "dhaupin",
   "license": "MIT",
-  "keywords": "bridgestruct, coding agent, coding-agent cloud, openhands, agent bridge, cli, router, creadev",
+  "keywords": "bridgestruct, coding agent, coding-agent cloud, openhands, agent bridge, traveller, tr/1, vant, pipestruct, lanes, receipt, cli, router, creadev",
   "robots": {
     "aeo": {
       "aiBots": "allow"
@@ -82,6 +82,11 @@ const site = {
       "group": "out"
     },
     {
+      "label": "npm",
+      "href": "https://www.npmjs.com/package/bridgestruct",
+      "group": "out"
+    },
+    {
       "label": "GitHub",
       "href": "https://github.com/dhaupin/bridgestruct",
       "group": "out"
@@ -104,8 +109,8 @@ const site = {
       "priority": "1.0",
       "changefreq": "monthly",
       "meta": {
-        "title": "bridgestruct - one bridge shape for coding-agent clouds",
-        "description": "List, read, send, start and follow conversations across coding-agent cloud services through one interface, in either direction."
+        "title": "bridgestruct - one call, or a full enterprise, on the same wire",
+        "description": "Send a task as a Vant tr/1 traveller and get a receipt back, or run the same call inside an org with roles, teams, agents and leases."
       }
     },
     {

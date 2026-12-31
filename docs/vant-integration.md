@@ -82,7 +82,7 @@ A Vant team is a real roster, and the pool is a set of conversations that can ta
 - Vant's tree and roles decide **who** and **whether**;
 - our repository scope and busy guard decide **where** and **when**.
 
-`poolAdmits` needs all four layers - `lane`, `role`, `repo`, `busy` - and names every missing one in one refusal. An unknown busy state blocks: `null` is not `idle`. A pooled result comes back as a receipt carrying the lane, roles and repository that admitted it, because an answer without them is an answer from nowhere.
+`poolAdmits` needs all four layers - `lane`, `role`, `repo`, `busy` - and names every missing one in one refusal. An unknown busy state blocks: `null` is not `idle`. A pooled result comes back as a receipt carrying the lane, roles and repository that admitted it, because an answer without them is an answer from nowhere. When the task arrived in a traveller, the receipt carries its label too (`traveller: 'tr/1 team:qa@agent-7'`), so the answer names the packet it came in as well as the layers that let it through.
 
 ## The door Vant can serve
 
@@ -118,6 +118,14 @@ deliberate and both named there:
 - A lane in a URL is `/org/dept/team/role/agent`, not one segment. VAF refuses
   a literal `|` in a URL, so the value form and the path form are two encodings
   of one address, parsed by the same bounds.
+
+A `start` is admitted in two steps, and the split is deliberate: the door asks
+Vant's house capability gate (`gate.checkCapability`), and the module below it
+enforces its own floor - `msg.post` its `canWrite`, `agents.spawn` its
+`canSpawn`. The door does not re-run the static sandbox floor, because that
+floor would refuse a stock install every module below the door serves; a
+refusal still names its fix, so a `start` blocked by `canSpawn` says which
+grant is missing rather than failing quietly.
 
 The door takes **ids**, not names: it filters assignments on their raw fields
 and checks no parentage. `resolveLanePath` is still the resolver - it
