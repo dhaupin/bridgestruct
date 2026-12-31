@@ -12,6 +12,7 @@ import { sandboxAlive } from '../services/sandbox.ts';
 import {
   assertInjectable,
   DEFAULT_BUSY_POLICY,
+  MIDSTREAM_WARNING,
   outcomeFor,
   refusalReason,
 } from '../services/delivery.ts';
@@ -20,7 +21,7 @@ import type { OpenHandsConnector } from '../connectors/openhands.ts';
 import { asString, clampInt, contentText, isRecord } from '../json.ts';
 import { redactString } from '../redact.ts';
 import { createMemoryCursorStore } from '../services/cursor-store.ts';
-import { waitForResume } from '../services/resume.ts';
+import { waitForIdle, waitForResume } from '../services/resume.ts';
 import { startPoller, timersFromClock } from '../services/subscribe.ts';
 import { createSettings, endpointSettings } from '../settings.ts';
 import { BridgeError, CapabilityError, NotFoundError, UsageError } from '../types.ts';
@@ -84,6 +85,28 @@ const FINISHED_STATUSES = new Set([
 ]);
 
 export { sandboxAlive };
+
+const FAILED_STATUSES = new Set([
+  'error',
+  'failed',
+  'stuck',
+  'cancelled',
+  'canceled',
+  'terminated',
+]);
+
+/** Why a lane cannot take a send, or `undefined` when it can. */
+function unusableReason(state: ConversationState): string | undefined {
+  const status = state.status.toLowerCase();
+  if (FAILED_STATUSES.has(status)) return `failed (status: ${state.status})`;
+  if (state.sandbox !== undefined && sandboxAlive(state.sandbox) === false) {
+    return `gone (sandbox: ${state.sandbox})`;
+  }
+  if (state.running === false && state.idle === false && state.sandbox !== undefined) {
+    return `gone (sandbox: ${state.sandbox})`;
+  }
+  return undefined;
+}
 
 export function runningFromStatus(status: string): boolean | null {
   const value = status.toLowerCase();
@@ -488,8 +511,8 @@ export function createOpenHandsBridge(
     if (policy === 'inject') assertInjectable(OPENHANDS_NAME, DELIVERY);
 
     const key = keyFor('send');
-    const before = toState(await connector.getConversation(key, id), id);
-    const busy = before.running === true;
+    let before = toState(await connector.getConversation(key, id), id);
+    let busy = before.running === true;
     const now = clock.now();
     const stored: BridgeMessage = {
       service: OPENHANDS_NAME,
@@ -512,26 +535,79 @@ export function createOpenHandsBridge(
       };
     }
 
+    // Look before act: a gone or failed lane cannot run a message, so say so
+    // instead of recording text nobody will act on.
+    const unusable = busy ? undefined : unusableReason(before);
+    if (unusable) {
+      return {
+        id,
+        ok: false,
+        delivery: 'refused',
+        message: stored,
+        reason: `${OPENHANDS_NAME} lane ${id} is ${unusable}, so nothing was sent`,
+      };
+    }
+
+    let waitedForIdle = false;
+    if (busy && policy === 'wait') {
+      const idle = await waitForIdle({
+        probe: async () => toState(await connector.getConversation(key, id), id),
+        timeoutMs: endpoint.resumeTimeoutMs,
+        pollMs: endpoint.resumePollMs,
+        clock,
+      });
+      if (!idle.idle) {
+        const why = idle.state ? unusableReason(idle.state) : undefined;
+        return {
+          id,
+          ok: false,
+          delivery: 'refused',
+          message: stored,
+          reason: why
+            ? `${OPENHANDS_NAME} lane ${id} is ${why}, so nothing was sent`
+            : `${OPENHANDS_NAME} lane ${id} did not become idle within ${String(idle.waitedMs)}ms, so nothing was sent`,
+        };
+      }
+      if (idle.state) before = idle.state;
+      busy = false;
+      waitedForIdle = true;
+    }
+
     await connector.sendMessage(key, id, message);
     outbox?.append(stored);
     const delivery = outcomeFor(policy, busy, DELIVERY);
 
-    if (busy || before.idle !== true) return { id, ok: true, delivery, message: stored };
-    const outcome = await waitForResume({
-      probe: async () => toState(await connector.getConversation(key, id), id),
-      timeoutMs: endpoint.resumeTimeoutMs,
-      pollMs: endpoint.resumePollMs,
-      clock,
-    });
-    if (!outcome.waited) return { id, ok: true, delivery, message: stored };
-    return {
-      id,
-      ok: true,
-      delivery,
-      message: stored,
-      resumed: outcome.resumed,
-      waitedMs: outcome.waitedMs,
-    };
+    if (busy) {
+      return {
+        id,
+        ok: true,
+        delivery,
+        message: stored,
+        warning: MIDSTREAM_WARNING,
+        started: false,
+      };
+    }
+    if (waitedForIdle || before.idle === true) {
+      const outcome = await waitForResume({
+        probe: async () => toState(await connector.getConversation(key, id), id),
+        timeoutMs: endpoint.resumeTimeoutMs,
+        pollMs: endpoint.resumePollMs,
+        clock,
+      });
+      if (!outcome.waited) {
+        return { id, ok: true, delivery, message: stored, started: outcome.resumed };
+      }
+      return {
+        id,
+        ok: true,
+        delivery,
+        message: stored,
+        resumed: outcome.resumed,
+        waitedMs: outcome.waitedMs,
+        started: outcome.resumed,
+      };
+    }
+    return { id, ok: true, delivery, message: stored };
   }
 
   async function start(input: StartInput): Promise<StartedConversation> {

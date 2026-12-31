@@ -201,7 +201,7 @@ test('an idle agent is delivered to, whatever the policy says', async () => {
   const { fetch } = mockFetch((call: Call) =>
     call.method === 'POST'
       ? json({ ok: true })
-      : json([conversationRecord({ execution_status: 'finished', sandbox_status: 'stopped' })]),
+      : json([conversationRecord({ execution_status: 'finished', sandbox_status: 'running' })]),
   );
   const bridge = createOpenHandsBridge(
     context({
@@ -210,10 +210,10 @@ test('an idle agent is delivered to, whatever the policy says', async () => {
     }),
   );
 
-  for (const whenBusy of ['inject', 'queue', 'error'] as BusyPolicy[]) {
+  for (const whenBusy of ['inject', 'queue', 'error', 'wait'] as BusyPolicy[]) {
     const result = await bridge.send(CONV_ID, `hello under ${whenBusy}`, { whenBusy });
     assert.equal(result.ok, true);
-    assert.equal(result.delivery, 'delivered', `nothing to inject or refuse under ${whenBusy}`);
+    assert.equal(result.delivery, 'delivered', `nothing to inject, refuse or wait for under ${whenBusy}`);
   }
 });
 
