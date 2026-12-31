@@ -137,6 +137,13 @@ through its event and pipe model is a design decision, not a drop-in, so 1.0.0 s
 the seam and not the engine. The mapping (which bridge verb is which write class, which
 lever bounds which call) is in `labs/prd-bridgestruct-part2.md` (section 21).
 
+The auth story is the engine's too, and it is written down there rather than here:
+[auth refresh and the levers](https://docs.creadev.org/pipestruct/reference/auth-refresh)
+answers the question bridgestruct #44 asked - whether a refresh and a reacquisition can
+be paced without a second limiter in the bridge. A refresh throttle is a subject budget,
+one refresh at a time is an in-flight cap, and a credential that cannot be refreshed is
+a refusal rather than a deferral.
+
 ## The vocabulary is Vant's
 
 The packet is Vant's `tr/1` envelope, and this library grades it the way Vant does:
@@ -147,6 +154,14 @@ and at most one holder at a time. `src/services/traveller.ts` is the implementat
 [Travellers]({{ '/traveller/' | relative_url }}) is the page, and
 [Vant integration]({{ '/vant-integration/' | relative_url }}) is the cross-reference
 that names the two places Vant's own code goes further than this one.
+
+A traveller is Vant's object, so the words are Vant's too: a call carries a permission
+and an object, the permission is what the lane's role chain has to grant
+(`permissionFor` derives it from the action, so it is never the caller's guess), and the
+object travels in `slots`, which this library hands on without interpreting. The caps
+come from the version's row, not from the caller: `tr/1` is 512 steps and 512 KiB with
+`onExpire: 'refuse'`, frozen in `TRAVELLER_PROFILES` and pinned by a test, so a hop past
+either ceiling refuses before it moves.
 
 ## What is optional
 
@@ -809,6 +824,19 @@ next delivers it once (`test/durable.test.ts`). No test needs a real key, and no
 test calls the real API. A live smoke test (list one conversation, read its
 events, send one follow-up) is the owner's to run with a real key.
 
+## The build to use
+
+`1.0.1` is the build to use. `1.0.0` is what npm serves today, and its CLI runs,
+but its tarball carries two defects the publish ladder refuses: 38
+`dist/**/*.js.map` files, and an `exports` map with no `require` condition, so
+`require('bridgestruct')` fails against it. A published version is immutable, so
+`1.0.0` could not be re-verified or re-cut. The fix is
+[#39](https://github.com/dhaupin/bridgestruct/pull/39) - the build emits no maps,
+and `exports["."]` gains a `require` condition beside `import` - and it lands in
+`1.0.1`. The ladder refuses both, but the coreforge this tree pins reads the
+tarball only after the version is immutable, which is why `1.0.0` shipped with
+them.
+
 ## Not in this version
 
 - Freebuff and Kilo Cloud adapters (slots only). Vant is implemented in-process.
@@ -816,8 +844,9 @@ events, send one follow-up) is the owner's to run with a real key.
 - A queue in front of `send`: a direct `send` waits for the resume and gives up
   after `RESUME_TIMEOUT_MS`. Only the router parks a message it could not
   deliver, and only for a delivery it attempted.
-- The pipestruct-backed capability gate, and the plan/commit dry run that rides
-  with it. 1.0.0 has the seam and the refusal-first checks, not the engine.
+- The pipestruct-backed capability gate: 1.0.0 has the seam and the refusal-first
+  checks, not the engine. The plan/commit dry run that rides with the gate is built
+  (see [A plan before every action](#a-plan-before-every-action)).
 - Budgets, audit and hitl as bridge fields. The lane, role, lease and bound
   layers ship; those three are the enterprise round.
 - OS keychain lookup.
