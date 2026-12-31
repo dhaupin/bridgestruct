@@ -44,7 +44,7 @@ second, because a router is a loop, and a loop belongs in a program.
 - **Not an agent.** bridgestruct starts conversations on other people's agents
   and relays their words. It does not plan, prompt or decide.
 - **Not a scheduler.** `route` polls while it runs. Durable scheduling is
-  queuing (§9a), and queuing is not built.
+  queuing (§10a), and queuing is not built.
 
 ## 4. What exists today
 
@@ -309,7 +309,99 @@ turn a configuration mistake into a behaviour nobody chose.
 - **Capability gate.** A key leaves the process in exactly one place, and only
   for a capability the bridge declared. An empty slot's key is never read.
 
-## 9. Future wins, each with its trigger
+## 9. Subagents and delegation (built)
+
+A bridge can run a task in a child conversation. The design is three parts: a
+capability, one caller surface, and a rule for what the child is told.
+
+### The capability
+
+`subagents: 'native' | 'pool' | 'none'` sits on the bridge next to
+`capabilities`, `inbound` and `delivery`, and every adapter declares one.
+
+- **`native`**: the service launches the child itself. OpenHands has
+  `start_child_conversation` inside a running sandbox; the Cloud API starts
+  conversations on a repository and branch.
+- **`pool`**: bridgestruct's own delegator. It uses separate conversations as
+  subagents through the ordinary bridge calls, so it works on any adapter that
+  can `send` or `start`, and it is the fallback everywhere.
+- **`none`**: no delegation declared. The three empty slots say `none` and say
+  nothing else; no endpoint is invented for Freebuff, Vant or Kilo Cloud.
+
+### One surface, three policies
+
+`delegate(task, { title, isolation, policy })` returns a handle with `status`,
+`result` and `cancel`, and every result records which path ran.
+
+| `policy` | Adapter `native` | Adapter `pool` | Adapter `none` |
+|---|---|---|---|
+| `native` | Native; a refusal is thrown | `CapabilityError` | `CapabilityError` |
+| `pool` | Pool | Pool | Pool, or `CapabilityError` naming the gap |
+| `auto` | Native, else pool | Pool | Pool, or `CapabilityError` naming the gap |
+
+`auto` falls back on a refusal, a plan limit or a rate limit - a
+`CapabilityError`, an `UnsupportedError`, a `RateLimitError`, or an HTTP `402`,
+`403` or `429`. It does not fall back on a `401`: a bad key fails the same way on
+both paths, and a fallback would hide it behind a second error.
+
+**A fallback never loses the task.** The brief is the same text on both paths.
+It is not shortened, re-derived or re-prompted, because a task that changes shape
+on the way to the child is a different task.
+
+### The brief rule
+
+A child has none of the caller's history, so the task text has to carry
+everything. `buildBrief({ goal, context, constraints, paths, report })` writes
+those into one text, opens with the fact that the child has no history, and
+refuses an empty goal rather than sending a task the child will invent for
+itself.
+
+### The pool's reuse rule
+
+Find a conversation by **exact title** first and send the brief there; start a
+new conversation only when nothing matches. Exact matters: the OpenHands search
+filters with `title__contains`, a substring match, so the adapter compares the
+title itself. Two exact matches are an `ambiguous_title` error, not a guess,
+because sending a brief to the wrong child looks exactly like success. A found
+conversation whose sandbox is gone is a `sandbox_gone` refusal, not a silent
+second child.
+
+### What is implemented, and what is not
+
+**Implemented:** the flag on every adapter and every fixture; the pool delegator
+(reuse, refuse, start, final answer); `findByTitle` on OpenHands; the `auto`
+policy with its three tested outcomes; `buildBrief`; `cancel`'s honest refusal.
+
+**Not implemented, deliberately:**
+
+1. **Native on OpenHands.** Declared, and refused with the reason. Verified
+   against `https://app.all-hands.dev/openapi.json` on 2026-12-30: the only
+   child-launch operation is
+   `POST /api/v1/webhooks/conversations/{conversation_id}/children`, and it
+   authenticates with the `X-Access-Token` of the sandbox that calls, not the
+   account API key. Its own description says it is "sent by the
+   `start_child_conversation` tool", and the child shares the parent's sandbox.
+   So the service can launch a child and this key cannot; `auto` runs the pool.
+2. **`cancel`.** There is no verified stop for an app conversation with an
+   account key. The only stop in the spec is
+   `/api/organizations/{org_id}/conversations/{id}/stop`, which needs an
+   organization id the library does not hold. `cancel` throws
+   `UnsupportedError` naming that, rather than returning while the child runs.
+3. **`isolation` for the pool.** Only the native path has one (`worktree` or
+   `shared`) and only a service that honours it will apply it. A pooled child is
+   an ordinary conversation with its own sandbox, which is a different isolation
+   model; the docs say so instead of implying parity.
+
+### What it cost
+
+The pool is a second lifecycle - find, check, send-or-start, read, wait - and
+each step is a place to be wrong. The tests pin each one: reuse, ambiguous
+title, dead sandbox, no match, final answer, finished-without-answer, wait
+timeout, missing capability, empty task. The native verdict cost the most time
+and bought the most: reading the spec instead of assuming the sandbox tool had a
+REST twin.
+
+## 10. Future wins, each with its trigger
 
 Not promises. Each is worth building when its trigger fires, and not before.
 
@@ -392,7 +484,7 @@ reachability, one read and one cursor advance, and prints which of the five
 failed. **Trigger:** the first support question about a router that forwards
 nothing.
 
-## 10. The repo is a site too
+## 11. The repo is a site too
 
 coreforge owns the shell, the site at `bridgestruct.creadev.org`, the docs at
 `docs.creadev.org/bridgestruct`, and the publish and release lanes. The identity
@@ -403,7 +495,7 @@ build) beside the shell's own battery.
 Nothing is published or deployed by an agent. The lanes exist so the owner can
 turn them on.
 
-## 11. Decisions
+## 12. Decisions
 
 1. **A slot declares nothing rather than throwing at import.** An empty adapter
    reports `implemented: false`, every capability `false`, `inbound: 'none'`,
@@ -426,7 +518,7 @@ turn them on.
 7. **No endpoint is invented.** A service without a verified contract is a slot,
    however obvious its API looks.
 
-## 12. Still open
+## 13. Still open
 
 1. **What `final` means across services.** OpenHands has a `finish` tool
    observation. A service with no terminal event has no final answer, and
@@ -434,7 +526,7 @@ turn them on.
    synthesise one from the last agent message is undecided.
 2. **Whether a drop is a bridge.** `put`/`fetch` has no conversations, so it
    does not fit the six verbs. Either the router learns a second destination
-   type, or a drop is a one-message pseudo-conversation. §9b assumes the former.
+   type, or a drop is a one-message pseudo-conversation. §10b assumes the former.
 3. **Ordering across routes.** A conversation bridged into two destinations can
    deliver in two different orders. Per-route order is cheap; cross-route order
    needs a clock the services do not share.

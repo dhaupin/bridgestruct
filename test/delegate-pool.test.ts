@@ -117,13 +117,12 @@ function poolBridge(options: PoolOptions = {}): PoolBridge {
     },
     async status(id: string): Promise<ConversationState> {
       const found = find(id);
-      const state: ConversationState = {
+      return {
         id,
         running: found.running ?? true,
         status: found.running === false ? 'finished' : 'running',
+        ...(found.sandbox === undefined ? {} : { sandbox: found.sandbox }),
       };
-      if (found.sandbox !== undefined) state.sandbox = found.sandbox;
-      return state;
     },
     async subscribe(): Promise<never> {
       throw new Error('not used');

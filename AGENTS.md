@@ -78,6 +78,14 @@ Adding a service: one adapter file plus one line in `REGISTRY`
   re-decide them.
 - Every wait reads an injected `Clock` (`ctx.clock`), and the poller reads
   injected `PollerTimers`. No test may depend on real time passing.
+- `Bridge.subagents` says who launches a child (`native`, `pool`, `none`), and
+  a capability declared is not a capability available: OpenHands declares
+  `native` and `launchChild` refuses with the verified reason, because the
+  child-launch endpoint wants the sandbox `X-Access-Token`. A native path that
+  cannot be reached says so; it is never faked.
+- A delegated task is a `buildBrief` text, and the pool sends the same text a
+  native launch would have. `auto` falls back on a refusal, a plan limit or a
+  rate limit, never on a `401`.
 - A POST is never retried. A 5xx on `send-message` may mean it was stored.
 - No timer survives `Subscription.close()`.
 - Redaction runs before anything is printed, and message text is redacted when it
@@ -160,3 +168,8 @@ language tag, and the brand census refuses an identity literal outside
 - **`publish.yml` is rendered by `coreforge publish declare`, which writes
   `node-version: '22'`.** The lane is pinned to 24 (the declared floor); re-apply
   that line after a re-declare.
+- **The pool never sends a brief into an archived sandbox, and never picks
+  between two identical titles.** A found conversation with a dead sandbox is a
+  `sandbox_gone` refusal; two exact title matches are `ambiguous_title`. Both
+  look like success if they are guessed at. Reuse is by exact title only: the
+  service's own filter is a substring match.

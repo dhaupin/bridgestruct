@@ -45,9 +45,11 @@ test('findByTitle returns the conversation with that exact title', async () => {
   assert.equal(found?.id, 'a1');
   assert.equal(found?.title, 'docs pass');
   assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /app-conversations\/search\?title__contains=docs\+pass/);
-  assert.match(calls[0].url, /limit=50/);
-  assert.equal(calls[0].headers.authorization, `Bearer ${KEY}`);
+  const call = calls[0];
+  assert.ok(call);
+  assert.match(call.url, /app-conversations\/search\?title__contains=docs\+pass/);
+  assert.match(call.url, /limit=50/);
+  assert.equal(call.headers.authorization, `Bearer ${KEY}`);
 });
 
 test('findByTitle returns nothing when only a longer title matches', async () => {

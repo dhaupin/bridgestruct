@@ -416,6 +416,43 @@ unless something keeps it. The queue is a folder of one file per message under
 the state folder, so a message parked by one process is retried by the next one
 and a restart does not lose it. See [state on disk](#state-on-disk).
 
+## Delegating work
+
+A bridge can run a task in a child conversation. An adapter declares how, next
+to its capabilities: `native` when the service launches the child itself,
+`pool` when bridgestruct runs it as an ordinary conversation, `none` when there
+is no delegation at all.
+
+```typescript
+import { buildBrief, delegate, getBridge } from 'bridgestruct';
+
+const handle = await delegate(getBridge('openhands'), {
+  task: buildBrief({
+    goal: 'Make `npm run site:check` pass on this branch.',
+    constraints: ['Do not change the package version'],
+    paths: ['docs/adapters.md'],
+  }),
+  title: 'site-check fix',
+  policy: 'auto',
+});
+
+const result = await handle.result({ waitMs: 10 * 60_000 });
+```
+
+`policy` is `native`, `pool` or `auto` (the default). `auto` tries native when
+the adapter declares it and falls back to the pool on a refusal, a plan limit or
+a rate limit - never on a `401`. The brief is the same text on both paths, so a
+fallback never loses the task.
+
+`buildBrief` exists because a child has none of your history: it writes the
+goal, the constraints, the paths and the way back into one text, and refuses an
+empty goal.
+
+OpenHands declares `native` and refuses it with the verified reason (its child
+launch wants the sandbox's own token, not an account key), so `auto` runs the
+pool there. [Delegating work](/bridgestruct/delegate/) has the policy table and
+the reuse rules.
+
 ## Idle agents, and the send that waits
 
 A cloud sandbox stops an agent that sits idle, and a resume takes one to two

@@ -7,6 +7,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `delegate(task, { title, isolation, policy })`: run a task in a child
+  conversation. It returns a handle with `status`, `result` and `cancel`, and
+  every result records which path ran (`native` or `pool`).
+- `subagents` on the bridge shape: `native` (the service launches the child),
+  `pool` (bridgestruct runs it as an ordinary conversation) or `none`. OpenHands
+  declares `native`; the three empty slots declare `none`.
+- The pool delegator: reuse a conversation by exact title, refuse when the found
+  sandbox is gone, start one when nothing matches, and return the child's final
+  answer. `findByTitle` on the OpenHands adapter backs it.
+- `buildBrief({ goal, context, constraints, paths, report })`: the self-contained
+  task text a child needs, since a child has none of the caller's history.
+- `createDelegator`, `delegate`, `isNativeFallback`, `sandboxGone`, and the
+  delegation types (`DelegateInput`, `DelegateHandle`, `DelegateResult`,
+  `SubagentMode`, `DelegatePolicy`, `DelegatePath`, `DelegateState`,
+  `NativeLaunch`, `BriefFields`).
+- `docs/delegate.md`: the three modes, the policy table, the brief rule and the
+  reuse rules.
+
 ### Fixed
 
 - The installed CLI runs. The entry guard compared `argv[1]` with
