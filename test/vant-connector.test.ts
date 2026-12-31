@@ -3,14 +3,19 @@
  * own refusal code is what the caller sees.
  */
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import {
   VantMissingError,
   VantSandboxError,
+  applyVantEnvFile,
   createInProcessVant,
   loadVantModules,
 } from '../src/connectors/vant.ts';
 import type { VantPort } from '../src/connectors/vant.ts';
+import { REDACTED } from '../src/redact.ts';
 import { BridgeError } from '../src/types.ts';
 
 interface FakeOptions {
@@ -186,6 +191,151 @@ test('status falls back to the agent list when Vant has no get', async () => {
 test('a transcript read returns the bus records it was given', async () => {
   const vant = createInProcessVant({ port: fakeVant() });
   assert.deepEqual(await vant.transcript('general'), [{ id: 'm1', from: 'agent', content: 'hi' }]);
+});
+
+function withVantEnv<T>(run: () => T): T {
+  const previousKey = process.env.VANT_STORAGE_KEY;
+  const previousFile = process.env.BRIDGESTRUCT_VANT_ENV_FILE;
+  delete process.env.VANT_STORAGE_KEY;
+  delete process.env.BRIDGESTRUCT_VANT_ENV_FILE;
+  try {
+    return run();
+  } finally {
+    if (previousKey === undefined) delete process.env.VANT_STORAGE_KEY;
+    else process.env.VANT_STORAGE_KEY = previousKey;
+    if (previousFile === undefined) delete process.env.BRIDGESTRUCT_VANT_ENV_FILE;
+    else process.env.BRIDGESTRUCT_VANT_ENV_FILE = previousFile;
+  }
+}
+
+function tempDir(): string {
+  return mkdtempSync(path.join(tmpdir(), 'bridgestruct-vant-'));
+}
+
+test('the install’s .env supplies VANT_STORAGE_KEY when the environment has none', () => {
+  const dir = tempDir();
+  try {
+    withVantEnv(() => {
+      writeFileSync(path.join(dir, '.env'), '# Vant install\nexport VANT_STORAGE_KEY="from-env-file"\n');
+      applyVantEnvFile({ cwd: dir });
+      assert.equal(process.env.VANT_STORAGE_KEY, 'from-env-file');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('BRIDGESTRUCT_VANT_ENV_FILE picks the configured .env path', () => {
+  const dir = tempDir();
+  try {
+    withVantEnv(() => {
+      const file = path.join(dir, 'vant.env');
+      writeFileSync(file, 'VANT_STORAGE_KEY=from-configured-path\n');
+      process.env.BRIDGESTRUCT_VANT_ENV_FILE = file;
+      applyVantEnvFile({ cwd: tmpdir() });
+      assert.equal(process.env.VANT_STORAGE_KEY, 'from-configured-path');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an existing VANT_STORAGE_KEY wins over the .env file', () => {
+  const dir = tempDir();
+  try {
+    withVantEnv(() => {
+      writeFileSync(path.join(dir, '.env'), 'VANT_STORAGE_KEY=from-env-file\n');
+      process.env.VANT_STORAGE_KEY = 'from-environment';
+      applyVantEnvFile({ cwd: dir });
+      assert.equal(process.env.VANT_STORAGE_KEY, 'from-environment');
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a missing Vant key refusal names the real fix', () => {
+  const dir = tempDir();
+  try {
+    withVantEnv(() => {
+      writeFileSync(path.join(dir, '.env'), 'SOMETHING_ELSE=1\n');
+      assert.throws(
+        () => loadVantModules({ cwd: dir }),
+        (error: unknown) => {
+          assert.ok(error instanceof VantMissingError);
+          assert.match(error.message, /Load the Vant install's \.env/);
+          assert.match(error.message, /VANT_STORAGE_KEY/);
+          return true;
+        },
+      );
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a default-deny sandbox refusal names the sandbox fix', async () => {
+  const port = {
+    ...fakeVant(),
+    sandbox: {
+      canRead: () => {
+        throw new Error(
+          'Read permission denied by sandbox: default deny requires an explicitly configured sandbox for canRead (set VANT_GATE_STRICT=0 for the legacy allow-with-advisory posture)',
+        );
+      },
+      canWrite: () => true,
+      canSpawn: () => true,
+    },
+  };
+  const vant = createInProcessVant({ port });
+  await assert.rejects(vant.laneTree(), (error: unknown) => {
+    assert.ok(error instanceof VantSandboxError);
+    assert.equal(error.code, 'E_SANDBOX');
+    assert.match(error.message, /withholds canRead/);
+    assert.match(error.message, /capability scopes/);
+    assert.match(error.message, /VANT_GATE_STRICT=0/);
+    assert.match(error.message, /default deny/);
+    return true;
+  });
+});
+
+test('the Vant storage key never appears in an error message', async () => {
+  const secret = 'vant-storage-key-super-secret';
+  const dir = tempDir();
+  try {
+    withVantEnv(() => {
+      writeFileSync(path.join(dir, '.env'), `VANT_STORAGE_KEY=${secret}\n`);
+      applyVantEnvFile({ cwd: dir });
+      assert.equal(process.env.VANT_STORAGE_KEY, secret);
+      const missing = new VantMissingError(`store has no key (${secret}) for VANT_STORAGE_KEY`);
+      assert.equal(missing.message.includes(secret), false);
+      assert.ok(missing.message.includes(REDACTED));
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  await withVantEnv(async () => {
+    process.env.VANT_STORAGE_KEY = secret;
+    const port = {
+      ...fakeVant(),
+      sandbox: {
+        canRead: () => {
+          throw new Error(`Read permission denied by sandbox with key ${secret}`);
+        },
+        canWrite: () => true,
+        canSpawn: () => true,
+      },
+    };
+    const vant = createInProcessVant({ port });
+    assert.equal(vant.can('canRead'), false);
+    await assert.rejects(vant.laneTree(), (error: unknown) => {
+      assert.ok(error instanceof VantSandboxError);
+      assert.equal(error.message.includes(secret), false);
+      assert.match(error.message, /VANT_GATE_STRICT=0/);
+      return true;
+    });
+  });
 });
 
 test('Vant absent: nothing is granted, and loading says what it tried', () => {
