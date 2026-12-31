@@ -111,6 +111,40 @@ export type {
   TravellerPolicy,
   TravellerProfile,
 } from './services/traveller.ts';
+export {
+  PLAN_REFUSALS,
+  actionKey,
+  createActions,
+  createFileLedger,
+  createMemoryLedger,
+  estimateOf,
+  planRefusalIsRegistered,
+  utf8Bytes,
+} from './services/plan.ts';
+export type {
+  Action,
+  ActionContext,
+  ActionDeps,
+  Actions,
+  Budget,
+  CheckpointId,
+  Plan,
+  PlanCheckpoint,
+  PlanCost,
+  PlanEstimate,
+  PlanGrant,
+  PlanRefusal,
+  PlanRefusalCode,
+  PlanTarget,
+  ReadAction,
+  Receipt,
+  ReceiptLedger,
+  ReceiptOutcome,
+  RunOptions,
+  RunResult,
+  SendAction,
+  StartAction,
+} from './services/plan.ts';
 export { cursorFilePath, queueDirPath, stateDir } from './paths.ts';
 export { createOutbox } from './services/outbox.ts';
 export { busyPolicyFor, createRouter, routeKey } from './services/router.ts';
