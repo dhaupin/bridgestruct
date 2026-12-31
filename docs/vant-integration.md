@@ -41,7 +41,21 @@ A non-2xx keeps its status, so a router can park and retry it; a `{error, code}`
 
 Two declarations are worth reading twice:
 
-- **`delivery: 'midstream'`, and the outcome is `delivered`.** Vant's bus has no turn: a send is appended to the channel and published to its subscribers at once. Reporting `queued` would claim a boundary that does not exist. `whenBusy: 'error'` is still honoured against the state Vant reports, because that is the caller saying "do not send if this agent is working".
+- **`delivery: 'midstream'`, and the outcome is `delivered`.** Vant's bus has no
+  turn: a send is appended to the channel and published to its subscribers at
+  once. Reporting `queued` would claim a boundary that does not exist.
+  `whenBusy: 'error'` is still honoured against the state Vant reports, because
+  that is the caller saying "do not send if this agent is working".
+
+  This one is an **interpretation, not a verified lookup.** Vant documents no
+  delivery contract at all - there is no word for "mid-turn" in its bus - so
+  `midstream` is this library reading Vant's code and choosing the word whose
+  operative property holds (the agent sees the message now) while knowing the
+  turn it names does not exist. The other candidates were worse, not safer:
+  `queued` would assert a queue Vant does not have, and `none` would deny a
+  contract that is in fact verified by reading `lib/msg.js`. A caller who needs
+  a promise rather than a reading should treat `midstream` here as "delivered on
+  publish" and nothing more.
 - **`subagents: 'native'`, with the worktree refused by name.** Vant's `agents.spawn` takes a `parent` and mints the child's capabilities as parent ∩ request, so the attenuation is Vant's own. It has no worktree, so `isolation: 'worktree'` refuses instead of running shared - isolation is native-only and never implied.
 
 ## The door at `srv/vant/`

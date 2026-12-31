@@ -18,6 +18,12 @@
  * 'error'` is still honoured, because that is the caller saying "do not send if
  * this agent is working" - and a working agent is exactly what Vant's `state`
  * reports.
+ *
+ * `midstream` is an interpretation, not a verified lookup: Vant documents no
+ * delivery contract, so the word is chosen for the property that holds
+ * (delivered on publish) with the knowledge that the turn it names does not
+ * exist. `queued` would assert a queue Vant lacks and `none` would deny a
+ * contract that reading `lib/msg.js` does verify.
  */
 import { createInProcessVant } from '../connectors/vant.ts';
 import { outcomeFor, refusalReason } from '../services/delivery.ts';
