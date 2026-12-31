@@ -7,6 +7,26 @@ export type { UnimplementedSpec } from './adapters/unimplemented.ts';
 export { createHttpClient } from './connectors/http.ts';
 export type { HttpClient, HttpClientOptions, HttpRequest } from './connectors/http.ts';
 export { createOpenHandsConnector } from './connectors/openhands.ts';
+export {
+  VantMissingError,
+  VantSandboxError,
+  createInProcessVant,
+  loadVantModules,
+} from './connectors/vant.ts';
+export type {
+  VantAgentsPort,
+  VantAssignment,
+  VantBrainPort,
+  VantInProcess,
+  VantMessageRecord,
+  VantMsgPort,
+  VantOrgRecord,
+  VantPort,
+  VantSandboxPort,
+  VantScope,
+  VantSpawnInput,
+  VantTeamsPort,
+} from './connectors/vant.ts';
 export type {
   EventPage,
   EventQuery,
@@ -34,6 +54,7 @@ export { sandboxAlive, sandboxGone } from './services/sandbox.ts';
 export {
   DENY_ALL,
   LANE_PERMISSIONS,
+  lanePolicyFrom,
   LaneError,
   describeLanePath,
   laneAllows,

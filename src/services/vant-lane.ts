@@ -33,6 +33,8 @@ export interface Lane {
   readonly parent?: string;
   /** A role's chain: the roles it builds on. Ignored for every other kind. */
   readonly chain?: readonly string[];
+  /** A role's own permissions, exactly as Vant stores them. */
+  readonly permissions?: readonly string[];
 }
 
 export interface LaneTree {
@@ -227,6 +229,27 @@ export function laneAllows(
   if (roles.some((role) => denied.includes(role))) return false;
   const granted = policy.grants[permission] ?? [];
   return roles.some((role) => granted.includes(role));
+}
+
+/**
+ * The policy Vant's own roles describe.
+ *
+ * Every permission a role lists becomes a grant naming that role, so the same
+ * `laneAllows` answers a Vant permission (`canWrite`) and a bridge permission
+ * (`lane:send`) with one rule. A deny is not derived: Vant's roles do not carry
+ * one, and inventing denials from absence would turn "not granted here" into
+ * "forbidden everywhere".
+ */
+export function lanePolicyFrom(tree: LaneTree): LanePolicy {
+  const grants: Record<string, string[]> = {};
+  for (const lane of tree.lanes) {
+    if (lane.kind !== 'role') continue;
+    for (const permission of lane.permissions ?? []) {
+      const names = grants[permission] ?? (grants[permission] = []);
+      if (!names.includes(lane.name)) names.push(lane.name);
+    }
+  }
+  return { grants };
 }
 
 /** The permission a bridge call needs, so one vocabulary serves every lane call. */
